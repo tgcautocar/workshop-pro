@@ -2800,6 +2800,715 @@ function initContactPickerUI() {
   }
 }
 
+// =========================================================================
+// WORKSHOP PRO v18 — SPLIT PARTIES, SALE SUMMARY, PARTY STATEMENT & DAY BOOK
+// =========================================================================
+let v18SplitKey = '';
+let v18SplitFilter = 'ALL';
+let v18SplitTxQ = '';
+let v18SaleStatus = 'ALL';
+let v18SaleQ = '';
+let v18StmtKey = '';
+let v18DayBookDate = '';
+
+function escJs(s) {
+  return String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r?\n/g, ' ');
+}
+
+function downloadCsvV18(filename, headers, rows) {
+  const clean = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
+  const lines = [headers.map(clean).join(',')];
+  rows.forEach(r => lines.push(r.map(clean).join(',')));
+  const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+function injectV18Styles() {
+  if (document.getElementById('wp18Styles')) return;
+  const st = document.createElement('style');
+  st.id = 'wp18Styles';
+  st.textContent = `
+    .ps-wrap{display:grid;grid-template-columns:310px 1fr;gap:14px;align-items:start;}
+    .ps-left{background:#fff;border:1px solid var(--brd);border-radius:10px;overflow:hidden;box-shadow:var(--shadow-sm);}
+    .ps-left-top{padding:9px 10px;border-bottom:1px solid var(--brd);background:#f8fafc;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;}
+    .ps-list{max-height:560px;overflow-y:auto;}
+    .ps-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #f1f5f9;cursor:pointer;transition:background .12s;}
+    .ps-row:hover{background:#f8fafc;}
+    .ps-row.active{background:#e8f2fe;border-left:3.5px solid var(--pri);padding-left:9px;}
+    .ps-right{background:#fff;border:1px solid var(--brd);border-radius:10px;padding:15px 16px;min-width:0;box-shadow:var(--shadow-sm);}
+    .v18-hero{background:linear-gradient(135deg,#f8fbff,#eef5ff);border:1px solid #cfe0f5;border-radius:10px;padding:14px 16px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;}
+    .v18-hero-amt{font-size:24px;font-weight:800;color:var(--ink);letter-spacing:-.02em;font-variant-numeric:tabular-nums;}
+    .v18-pill-bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px;}
+    .v18-stmt-foot{margin-top:14px;padding:13px 16px;border-radius:10px;background:#f8fafc;border:1px solid var(--brd);display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;}
+    @media(max-width:860px){.ps-wrap{grid-template-columns:1fr;}.ps-list{max-height:240px;}}
+  `;
+  document.head.appendChild(st);
+}
+
+function ensureV18UI() {
+  injectV18Styles();
+  const rtDue = document.getElementById('rt-due');
+  if (rtDue && rtDue.parentElement) {
+    const bar = rtDue.parentElement;
+    if (!document.getElementById('rt-statement')) {
+      const b1 = document.createElement('button');
+      b1.id = 'rt-statement';
+      b1.className = 'stab';
+      b1.textContent = 'Party Statement';
+      b1.onclick = () => setRepTab('statement');
+      bar.appendChild(b1);
+    }
+    if (!document.getElementById('rt-daybook')) {
+      const b2 = document.createElement('button');
+      b2.id = 'rt-daybook';
+      b2.className = 'stab';
+      b2.textContent = 'Day Book';
+      b2.onclick = () => setRepTab('daybook');
+      bar.appendChild(b2);
+    }
+  }
+  const lockH2 = document.querySelector('#lockScreen h2');
+  if (lockH2) {
+    lockH2.innerHTML = 'Workshop Pro <span style="font-size:11px;font-weight:700;color:#64748b;vertical-align:middle;">v18</span>';
+  }
+}
+
+function buildPartyResolverV18() {
+  const byId = {}, byName = {};
+  (DB.customers || []).forEach(c => {
+    byId[c.id] = c.id;
+    const nk = normPartyKey(c.name);
+    if (nk && !byName[nk]) byName[nk] = c.id;
+  });
+  return function(custId, partyName) {
+    if (custId && byId[custId]) return custId;
+    const nk = normPartyKey(partyName);
+    if (nk && byName[nk]) return byName[nk];
+    return 'NAME_' + (nk || 'walkin');
+  };
+}
+
+function getPartyTxV18(led) {
+  const resolveKey = buildPartyResolverV18();
+  const validJobs = {};
+  (DB.jobs || []).forEach(j => { validJobs[j.id] = j; });
+  const list = [];
+
+  (DB.jobs || []).forEach(j => {
+    if (j.docType === 'EST' || j.status === 'ESTIMATE') return;
+    const amt = Number(j.grandTotal) || 0;
+    if (amt <= 0) return;
+    if (resolveKey(j.customerId, j.customerName) !== led.key) return;
+    const bal = Number(j.balance) || 0;
+    const paid = Number(j.paidTotal) || 0;
+    const st = bal <= 0 ? 'Paid' : (paid > 0 ? 'Partial' : 'Unpaid');
+    list.push({
+      date: j.date || '',
+      type: j.docType === 'SALE' ? 'Counter Sale' : 'Service Bill',
+      badgeCls: 'b-pri',
+      ref: j.jobNo || '',
+      sub: (j.carNo || '') + (j.model ? ' ' + j.model : ''),
+      total: amt,
+      bal,
+      status: st,
+      statusCls: bal <= 0 ? 'b-ok' : (paid > 0 ? 'b-warn' : 'b-err'),
+      src: 'JOB',
+      id: j.id
+    });
+  });
+
+  (DB.payments || []).forEach(p => {
+    if (p.type !== 'IN') return;
+    const amt = Number(p.amount) || 0;
+    if (amt <= 0) return;
+    const lj = (p.refId && validJobs[p.refId]) ? validJobs[p.refId] : null;
+    const key = lj ? resolveKey(lj.customerId, lj.customerName || p.partyName) : resolveKey('', p.partyName);
+    if (key !== led.key) return;
+    list.push({
+      date: p.date || '',
+      type: lj ? 'Payment-In' : 'Uchak / Advance',
+      badgeCls: 'b-ok',
+      ref: p.mode || 'Cash',
+      sub: (lj ? ('Against ' + lj.jobNo) : 'On Party Account') + (p.note ? ' • ' + p.note : ''),
+      total: amt,
+      bal: 0,
+      status: lj ? 'Used' : 'Uchak',
+      statusCls: lj ? 'b-ok' : 'b-pri',
+      src: 'PAY',
+      id: p.id
+    });
+  });
+
+  return list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+}
+
+// ==================== 1. SPLIT-SCREEN PARTIES VIEW ====================
+function setSplitFilterV18(f) {
+  v18SplitFilter = f;
+  renderParties();
+}
+
+function selectSplitPartyV18(key) {
+  v18SplitKey = key;
+  v18SplitTxQ = '';
+  document.querySelectorAll('.ps-row').forEach(r => r.classList.toggle('active', r.getAttribute('data-pkey') === key));
+  renderSplitDetailV18();
+  if (window.innerWidth <= 860) {
+    const dp = document.getElementById('psDetailPane');
+    if (dp) dp.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+function exportSplitPartyCsvV18(key) {
+  const led = getPartyLedgers().find(x => x.key === key);
+  if (!led) return;
+  const txs = getPartyTxV18(led);
+  downloadCsvV18(
+    'Party_' + (led.name || 'Khata').replace(/[^a-z0-9]/gi, '_') + '_' + todayStr() + '.csv',
+    ['Date', 'Type', 'Ref/Mode', 'Details', 'Amount', 'Balance', 'Status'],
+    txs.map(x => [x.date, x.type, x.ref, x.sub, x.total, x.bal, x.status])
+  );
+}
+
+function renderSplitTxOnlyV18() {
+  const led = getPartyLedgers().find(x => x.key === v18SplitKey);
+  const box = document.getElementById('psTxTblWrap');
+  if (!led || !box) return;
+  const q = (v18SplitTxQ || '').trim().toLowerCase();
+  const list = getPartyTxV18(led).filter(x => !q || (x.type + ' ' + x.ref + ' ' + x.sub + ' ' + x.status + ' ' + x.date).toLowerCase().indexOf(q) >= 0);
+
+  box.innerHTML = list.length ? `<div class="tbl-wrap"><table>
+    <tr><th>Date</th><th>Type</th><th>Ref / Mode</th><th>Details</th><th class="txt-r">Amount</th><th class="txt-r">Balance</th><th>Status</th><th>Actions</th></tr>
+    ${list.map(x => `<tr>
+      <td style="white-space:nowrap;">${esc(fmtDateIN(x.date))}</td>
+      <td><span class="badge ${x.badgeCls}">${esc(x.type)}</span></td>
+      <td><b>${esc(x.ref)}</b></td>
+      <td class="mut">${esc(x.sub || '-')}</td>
+      <td class="txt-r"><b>${fmt(x.total)}</b></td>
+      <td class="txt-r" style="color:${x.bal > 0 ? 'var(--err)' : 'var(--mut)'};font-weight:700;">${x.src === 'JOB' ? fmt(x.bal) : '-'}</td>
+      <td><span class="badge ${x.statusCls}">${esc(x.status)}</span></td>
+      <td style="white-space:nowrap;">
+        ${x.src === 'JOB' ? `<button class="btn btn-out btn-sm" onclick="openBillModal('${x.id}')">Open</button> <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${x.id}')">Print</button> <button class="btn btn-warn btn-sm" onclick="shareJobBillPdf('${x.id}')">PDF</button> <button class="btn btn-ok btn-sm" onclick="shareJobBillImage('${x.id}')">Img</button>` : ''}
+        ${x.src === 'PAY' ? `<button class="btn btn-err btn-sm" onclick="delPay('${x.id}')">Del</button>` : ''}
+      </td>
+    </tr>`).join('')}
+  </table></div>` : '<div class="mut" style="padding:14px 0;">No transactions found for this party.</div>';
+}
+
+function renderSplitDetailV18() {
+  const pane = document.getElementById('psDetailPane');
+  if (!pane) return;
+  const led = getPartyLedgers().find(x => x.key === v18SplitKey);
+  if (!led) {
+    pane.innerHTML = '<div class="mut" style="padding:30px;text-align:center;">Select any party from the left list to view transactions and Khata.</div>';
+    return;
+  }
+  const balBadge = led.netBal > 0
+    ? `<span class="badge b-err" style="font-size:12.5px;">Due: ${fmt(led.netBal)}</span>`
+    : (led.netBal < 0
+      ? `<span class="badge b-ok" style="font-size:12.5px;">Jama: ${fmt(Math.abs(led.netBal))}</span>`
+      : `<span class="badge b-ok" style="font-size:12.5px;">Settled (₹0)</span>`);
+
+  pane.innerHTML = `
+    <div class="row" style="justify-content:space-between;align-items:flex-start;border-bottom:1px solid var(--brd);padding-bottom:11px;margin-bottom:12px;">
+      <div>
+        <div class="row" style="gap:8px;">
+          <h3 style="margin:0;font-size:16px;">${esc(led.name)}</h3>
+          ${balBadge}
+        </div>
+        <div class="mut" style="margin-top:3px;">${esc(led.phone || 'No Phone')}${led.address ? ' • ' + esc(led.address) : ''}</div>
+        ${led.cars.length ? `<div style="margin-top:6px;">${led.cars.map(v => `<span class="chip" onclick="openVehModal('${escJs(v.carNo)}')">${esc(v.carNo)} (${esc(v.model)})</span>`).join('')}</div>` : ''}
+      </div>
+      <div class="row">
+        <button class="btn btn-ok btn-sm" onclick="openPayModal('IN','','${escJs(led.name)}')">+ Payment In</button>
+        <button class="btn btn-out btn-sm" onclick="openPartyLedger('${escJs(led.key)}')">Ledger / PDF</button>
+        <button class="btn btn-out btn-sm" onclick="exportSplitPartyCsvV18('${escJs(led.key)}')">Excel</button>
+        ${led.phone ? `<button class="btn btn-out btn-sm" onclick="waPartyBalance('${escJs(led.key)}')">WA</button>` : ''}
+        ${led.id ? `<button class="btn btn-pri btn-sm" onclick="openPartyModal('${escJs(led.id)}')">Edit</button>` : ''}
+      </div>
+    </div>
+
+    <div class="stats" style="margin-bottom:12px;">
+      <div class="stat"><div class="stat-l">Total Billed (${led.billCount})</div><div class="stat-v" style="font-size:17px;color:var(--pri)">${fmt(led.billed)}</div></div>
+      <div class="stat"><div class="stat-l">Total Paid</div><div class="stat-v" style="font-size:17px;color:var(--ok)">${fmt(led.totalPaid)}</div>${led.uchakPaid > 0 ? `<div class="mut" style="color:var(--pri);font-weight:700;">Uchak: ${fmt(led.uchakPaid)}</div>` : ''}</div>
+      <div class="stat"><div class="stat-l">${led.netBal < 0 ? 'Advance / Jama' : 'Net Receivable'}</div><div class="stat-v" style="font-size:17px;color:${led.netBal > 0 ? 'var(--err)' : 'var(--ok)'}">${fmt(Math.abs(led.netBal))}</div></div>
+    </div>
+
+    <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+      <b style="font-size:13.5px;">Transactions</b>
+      <input value="${esc(v18SplitTxQ)}" placeholder="Filter transactions (bill no, car, mode)..." oninput="v18SplitTxQ=this.value;renderSplitTxOnlyV18()" style="max-width:260px;padding:6px 10px;font-size:12.5px;">
+    </div>
+    <div id="psTxTblWrap"></div>
+  `;
+  renderSplitTxOnlyV18();
+}
+
+renderParties = function() {
+  ensureV18UI();
+  const q = (document.getElementById('partySearch').value || '').trim().toLowerCase();
+  const all = getPartyLedgers().filter(led => led.id || led.billed > 0 || led.totalPaid > 0);
+  const dueCnt = all.filter(x => x.netBal > 0).length;
+  const jamaCnt = all.filter(x => x.netBal < 0).length;
+
+  let list = all.filter(led => {
+    if (v18SplitFilter === 'DUE' && led.netBal <= 0) return false;
+    if (v18SplitFilter === 'JAMA' && led.netBal >= 0) return false;
+    if (!q) return true;
+    const carsTxt = led.cars.map(v => v.carNo + ' ' + v.model).join(' ');
+    return (led.name + ' ' + led.phone + ' ' + (led.address || '') + ' ' + carsTxt).toLowerCase().indexOf(q) >= 0;
+  }).sort((a, b) => Math.abs(b.netBal) - Math.abs(a.netBal) || b.billed - a.billed);
+
+  const box = document.getElementById('partiesTbl');
+  if (!all.length) { box.innerHTML = '<div class="mut">No customers found.</div>'; return; }
+
+  if (!list.some(x => x.key === v18SplitKey)) v18SplitKey = list.length ? list[0].key : '';
+
+  box.innerHTML = `<div class="ps-wrap">
+    <div class="ps-left">
+      <div class="ps-left-top">
+        <div class="row" style="gap:4px;">
+          <button class="stab ${v18SplitFilter === 'ALL' ? 'active' : ''}" style="padding:3px 9px;font-size:11px;" onclick="setSplitFilterV18('ALL')">All (${all.length})</button>
+          <button class="stab ${v18SplitFilter === 'DUE' ? 'active' : ''}" style="padding:3px 9px;font-size:11px;" onclick="setSplitFilterV18('DUE')">Due (${dueCnt})</button>
+          <button class="stab ${v18SplitFilter === 'JAMA' ? 'active' : ''}" style="padding:3px 9px;font-size:11px;" onclick="setSplitFilterV18('JAMA')">Jama (${jamaCnt})</button>
+        </div>
+      </div>
+      <div class="ps-list">
+        ${list.length ? list.map(x => {
+          const amtCol = x.netBal > 0 ? 'var(--err)' : (x.netBal < 0 ? 'var(--ok)' : 'var(--mut)');
+          const amtTxt = x.netBal > 0 ? fmt(x.netBal) : (x.netBal < 0 ? ('+' + fmt(Math.abs(x.netBal))) : '₹0');
+          return `<div class="ps-row ${x.key === v18SplitKey ? 'active' : ''}" data-pkey="${esc(x.key)}" onclick="selectSplitPartyV18('${escJs(x.key)}')">
+            <div style="min-width:0;">
+              <div style="font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(x.name)}</div>
+              <div class="mut" style="font-size:11px;">${esc(x.phone || '-')}${x.cars.length ? ' • ' + esc(x.cars[0].carNo) : ''}</div>
+            </div>
+            <div style="text-align:right;white-space:nowrap;font-weight:800;font-size:13px;color:${amtCol};">${amtTxt}</div>
+          </div>`;
+        }).join('') : '<div class="mut" style="padding:14px;">No matching party.</div>'}
+      </div>
+    </div>
+    <div id="psDetailPane" class="ps-right"></div>
+  </div>`;
+
+  renderSplitDetailV18();
+};
+
+// ==================== 2. ENHANCED SALE INVOICES (SUMMARY + FILTER + EXCEL) ====================
+function getV18FilteredSalesList() {
+  let list = getFilteredSales();
+  if (v18SaleStatus === 'PAID') list = list.filter(j => (Number(j.balance) || 0) <= 0);
+  else if (v18SaleStatus === 'DUE') list = list.filter(j => (Number(j.balance) || 0) > 0);
+  else if (v18SaleStatus === 'JOB') list = list.filter(j => j.docType !== 'SALE');
+  else if (v18SaleStatus === 'SALE') list = list.filter(j => j.docType === 'SALE');
+  const q = (v18SaleQ || '').trim().toLowerCase();
+  if (q) list = list.filter(j => (j.jobNo + ' ' + j.customerName + ' ' + j.customerPhone + ' ' + j.carNo + ' ' + j.model + ' ' + (j.mechanics || '')).toLowerCase().indexOf(q) >= 0);
+  return list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+}
+
+function exportFilteredSalesCsvV18() {
+  const list = getV18FilteredSalesList();
+  downloadCsvV18(
+    'Sale_Invoices_' + todayStr() + '.csv',
+    ['Date', 'Bill No', 'Type', 'Party Name', 'Phone', 'Vehicle', 'Model', 'Mechanic', 'Parts', 'Labour', 'Discount', 'Grand Total', 'Received', 'Balance', 'Status'],
+    list.map(j => [j.date, j.jobNo, j.docType, j.customerName, j.customerPhone, j.carNo, j.model, j.mechanics || '', j.partsSub, j.labourSub, j.commonDiscAmt, j.grandTotal, j.paidTotal, j.balance, (Number(j.balance) || 0) <= 0 ? 'Paid' : 'Unpaid'])
+  );
+}
+
+function renderAllSalesTableOnlyV18() {
+  const list = getV18FilteredSalesList();
+  const totAmt = list.reduce((s, j) => s + (Number(j.grandTotal) || 0), 0);
+  const totRec = list.reduce((s, j) => s + (Number(j.paidTotal) || 0), 0);
+  const totBal = list.reduce((s, j) => s + (Number(j.balance) || 0), 0);
+
+  const hero = document.getElementById('v18SaleHero');
+  if (hero) {
+    hero.innerHTML = `
+      <div>
+        <div class="stat-l">Total Sales Amount (${list.length} Invoices)</div>
+        <div class="v18-hero-amt">${fmt(totAmt)}</div>
+        <div style="margin-top:4px;font-size:12.5px;font-weight:600;">
+          Received: <span style="color:var(--ok);font-weight:800;">${fmt(totRec)}</span>
+          <span style="margin:0 8px;color:#cbd5e1;">|</span>
+          Balance: <span style="color:var(--err);font-weight:800;">${fmt(totBal)}</span>
+        </div>
+      </div>
+      <div class="row">
+        <button class="btn btn-ok btn-sm" onclick="exportFilteredSalesCsvV18()">Export Excel (.csv)</button>
+        <button class="btn btn-pri btn-sm" onclick="openBillModal(null,'SALE')">+ Counter Sale</button>
+      </div>
+    `;
+  }
+
+  const wrap = document.getElementById('v18SaleTblWrap');
+  if (!wrap) return;
+  wrap.innerHTML = list.length ? `<div class="tbl-wrap"><table>
+    <tr><th>Date</th><th>Bill No</th><th>Party Name</th><th>Vehicle</th><th>Type</th><th class="txt-r">Amount</th><th class="txt-r">Received</th><th class="txt-r">Balance</th><th>Status</th><th>Actions</th></tr>
+    ${list.map(j => {
+      const bal = Number(j.balance) || 0;
+      const paid = Number(j.paidTotal) || 0;
+      const stTxt = bal <= 0 ? 'Paid' : (paid > 0 ? 'Partial' : 'Unpaid');
+      const stCls = bal <= 0 ? 'b-ok' : (paid > 0 ? 'b-warn' : 'b-err');
+      return `<tr>
+        <td style="white-space:nowrap;">${esc(fmtDateIN(j.date))}</td>
+        <td><b>${esc(j.jobNo)}</b></td>
+        <td><b>${esc(j.customerName)}</b>${j.mechanics ? `<br><span class="mut">Mech: ${esc(j.mechanics)}</span>` : ''}</td>
+        <td>${esc(j.carNo || '-')}${j.model ? `<br><span class="mut">${esc(j.model)}</span>` : ''}</td>
+        <td><span class="badge">${j.docType === 'SALE' ? 'Sale' : 'Service'}</span></td>
+        <td class="txt-r"><b>${fmt(j.grandTotal)}</b></td>
+        <td class="txt-r" style="color:var(--ok);font-weight:700;">${fmt(paid)}</td>
+        <td class="txt-r" style="color:${bal > 0 ? 'var(--err)' : 'var(--mut)'};font-weight:700;">${fmt(bal)}</td>
+        <td><span class="badge ${stCls}">${stTxt}</span></td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-out btn-sm" onclick="openBillModal('${j.id}')">Open</button>
+          <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${j.id}')">Print</button>
+          <button class="btn btn-warn btn-sm" onclick="shareJobBillPdf('${j.id}')">PDF</button>
+          <button class="btn btn-ok btn-sm" onclick="shareJobBillImage('${j.id}')">Img</button>
+        </td>
+      </tr>`;
+    }).join('')}
+  </table></div>` : '<div class="mut" style="padding:14px 0;">No sale invoices match this filter.</div>';
+}
+
+function renderAllSalesV18(box) {
+  box.innerHTML = `<div class="card">
+    <div id="v18SaleHero" class="v18-hero"></div>
+    <div class="v18-pill-bar" style="justify-content:space-between;">
+      <div class="row" style="gap:6px;">
+        ${[['ALL','All Invoices'],['PAID','Paid'],['DUE','Unpaid / Due'],['JOB','Service Bills'],['SALE','Counter Sales']].map(([k, lbl]) =>
+          `<button class="stab ${v18SaleStatus === k ? 'active' : ''}" onclick="v18SaleStatus='${k}';renderReports()">${lbl}</button>`
+        ).join('')}
+      </div>
+      <input value="${esc(v18SaleQ)}" placeholder="Search party, bill no, car..." oninput="v18SaleQ=this.value;renderAllSalesTableOnlyV18()" style="max-width:250px;padding:6px 10px;font-size:12.5px;">
+    </div>
+    <div id="v18SaleTblWrap"></div>
+  </div>`;
+  renderAllSalesTableOnlyV18();
+}
+
+// ==================== 3A. DATE-RANGE PARTY STATEMENT ====================
+function getPartyStmtDataV18(key, f, t) {
+  const led = getPartyLedgers().find(x => x.key === key);
+  if (!led) return null;
+  let opening = 0, periodSale = 0, periodIn = 0;
+  const rows = [];
+  (led.entries || []).forEach(e => {
+    const dt = e.date || '';
+    if (dt < f) {
+      opening = Math.round((opening + (e.debit || 0) - (e.credit || 0)) * 100) / 100;
+    } else if (dt <= t) {
+      periodSale += e.debit || 0;
+      periodIn += e.credit || 0;
+      rows.push(e);
+    }
+  });
+  let running = opening;
+  const finalRows = rows.map(e => {
+    running = Math.round((running + (e.debit || 0) - (e.credit || 0)) * 100) / 100;
+    return { ...e, running };
+  });
+  return { led, f, t, opening, periodSale, periodIn, closing: running, rows: finalRows };
+}
+
+function exportStmtCsvV18() {
+  const f = document.getElementById('repFrom').value || '2020-01-01';
+  const t = document.getElementById('repTo').value || '2035-12-31';
+  const data = getPartyStmtDataV18(v18StmtKey, f, t);
+  if (!data) return toast('Please select a party first.');
+  const rows = [['', 'Opening Balance', '', 'Balance before ' + f, '', '', data.opening]];
+  data.rows.forEach(r => rows.push([r.date, r.type === 'BILL' ? 'Sale' : 'Payment-In', r.ref, r.detail, r.debit || 0, r.credit || 0, r.running]));
+  rows.push(['', 'Closing Balance', '', f + ' to ' + t, data.periodSale, data.periodIn, data.closing]);
+  downloadCsvV18('Statement_' + data.led.name.replace(/[^a-z0-9]/gi, '_') + '_' + f + '_to_' + t + '.csv',
+    ['Date', 'Txn Type', 'Ref/Mode', 'Particulars', 'Sale (Dr)', 'Received (Cr)', 'Running Balance'], rows);
+}
+
+function printStmtV18() {
+  const f = document.getElementById('repFrom').value || '2020-01-01';
+  const t = document.getElementById('repTo').value || '2035-12-31';
+  const d = getPartyStmtDataV18(v18StmtKey, f, t);
+  if (!d) return toast('Please select a party first.');
+  const s = DB.settings || {};
+  const col = s.accentColor || '#1e40af';
+  const thS = `background:${col};color:#fff;padding:6.5px 7px;text-align:left;font-weight:700;`;
+  const thR = `background:${col};color:#fff;padding:6.5px 7px;text-align:right;font-weight:700;white-space:nowrap;`;
+  const fmtBal = v => v > 0 ? (fmt(v) + ' Due') : (v < 0 ? (fmt(Math.abs(v)) + ' Jama') : '₹0');
+
+  const bodyRows = (d.opening !== 0 ? `<tr style="background:#f8fafc;">
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;">-</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;font-weight:700;">Opening</td>
+      <td colspan="4" style="padding:6px 7px;border-bottom:1px solid #e5e7eb;color:#475569;">Opening Balance prior to ${esc(fmtDateIN(f))}</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;text-align:right;font-weight:700;color:${d.opening > 0 ? '#b91c1c' : '#15803d'};">${fmtBal(d.opening)}</td>
+    </tr>` : '') +
+    (d.rows.length ? d.rows.map((r, i) => `<tr>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;">${i + 1}</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;white-space:nowrap;">${esc(fmtDateIN(r.date))}</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;"><b>${esc(r.ref)}</b></td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;">${esc(r.detail)}</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;text-align:right;">${r.debit ? fmt(r.debit) : '-'}</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;text-align:right;color:#15803d;font-weight:700;">${r.credit ? fmt(r.credit) : '-'}</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;text-align:right;font-weight:700;color:${r.running > 0 ? '#b91c1c' : '#15803d'};white-space:nowrap;">${fmtBal(r.running)}</td>
+    </tr>`).join('') : '<tr><td colspan="7" style="padding:14px;text-align:center;color:#64748b;">No transactions in this date range.</td></tr>');
+
+  const stBg = d.closing > 0 ? '#fee2e2' : '#dcfce7';
+  const stCol = d.closing > 0 ? '#991b1b' : '#166534';
+  const html = `<div class="inv-root" style="font-size:12.5px;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1.5px solid #cbd5e1;padding-bottom:10px;margin-bottom:12px;">
+      <div>
+        <div style="font-size:19px;font-weight:800;color:#000;">${esc(s.companyName || 'Auto Workshop')}</div>
+        <div style="font-size:11px;color:#475569;">${esc(s.address || '')}${s.phone ? ' | Phone: ' + esc(s.phone) : ''}</div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-size:15px;font-weight:800;color:${col};">PARTY STATEMENT</div>
+        <div style="font-size:11px;color:#475569;">Period: ${esc(fmtDateIN(f))} to ${esc(fmtDateIN(t))}</div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
+      <div>
+        <div style="font-size:14.5px;font-weight:800;">${esc(d.led.name)}</div>
+        <div style="font-size:11.5px;color:#475569;">${d.led.phone ? 'Phone: ' + esc(d.led.phone) : ''}${d.led.cars.length ? ' | Vehicles: ' + d.led.cars.map(v => esc(v.carNo)).join(', ') : ''}</div>
+      </div>
+      <div style="background:${stBg};color:${stCol};padding:6px 12px;border-radius:8px;font-weight:800;font-size:13px;">Closing: ${fmtBal(d.closing)}</div>
+    </div>
+    <table style="width:100%;border-collapse:collapse;margin-bottom:14px;">
+      <thead><tr>
+        <th style="${thS}width:28px;">#</th>
+        <th style="${thS}width:84px;">Date</th>
+        <th style="${thS}width:76px;">Ref/Mode</th>
+        <th style="${thS}">Particulars</th>
+        <th style="${thR}width:86px;">Sale</th>
+        <th style="${thR}width:86px;">Money-In</th>
+        <th style="${thR}width:104px;">Balance</th>
+      </tr></thead>
+      <tbody>${bodyRows}</tbody>
+    </table>
+    <div class="inv-keep-together" style="display:flex;justify-content:flex-end;">
+      <table style="width:280px;border-collapse:collapse;font-size:12.5px;">
+        <tr><td style="padding:5px 8px;">Opening Balance</td><td style="padding:5px 8px;text-align:right;font-weight:700;">${fmtBal(d.opening)}</td></tr>
+        <tr><td style="padding:5px 8px;">Total Sale (Period)</td><td style="padding:5px 8px;text-align:right;font-weight:700;">${fmt(d.periodSale)}</td></tr>
+        <tr><td style="padding:5px 8px;">Total Money-In (Period)</td><td style="padding:5px 8px;text-align:right;color:#15803d;font-weight:700;">${fmt(d.periodIn)}</td></tr>
+        <tr><td style="padding:6px 8px;background:${stBg};color:${stCol};font-weight:800;">${d.closing < 0 ? 'Closing Jama' : 'Total Receivable'}</td><td style="padding:6px 8px;background:${stBg};color:${stCol};font-weight:800;text-align:right;">${fmt(Math.abs(d.closing))}</td></tr>
+      </table>
+    </div>
+  </div>`;
+  openPreviewModal(html, 'Statement: ' + d.led.name, { jobNo: 'Stmt_' + d.led.name, carNo: '', custPhone: d.led.phone, custName: d.led.name });
+}
+
+function renderPartyStatementV18(box) {
+  const f = document.getElementById('repFrom').value || '2020-01-01';
+  const t = document.getElementById('repTo').value || '2035-12-31';
+  const ledgers = getPartyLedgers().filter(x => x.id || x.billed > 0 || x.totalPaid > 0).sort((a, b) => a.name.localeCompare(b.name));
+  if (v18StmtKey && !ledgers.some(x => x.key === v18StmtKey)) v18StmtKey = '';
+  const data = v18StmtKey ? getPartyStmtDataV18(v18StmtKey, f, t) : null;
+  const fmtBal = v => v > 0 ? `<b style="color:var(--err)">${fmt(v)} Due</b>` : (v < 0 ? `<b style="color:var(--ok)">${fmt(Math.abs(v))} Jama</b>` : '<b style="color:var(--ok)">₹0</b>');
+
+  box.innerHTML = `<div class="card">
+    <div class="card-hdr">
+      <h3>Party Statement <span class="mut">(${esc(fmtDateIN(f))} to ${esc(fmtDateIN(t))})</span></h3>
+      <div class="row">
+        <select onchange="v18StmtKey=this.value;renderReports()" style="width:auto;min-width:230px;padding:7px 10px;">
+          <option value="">-- Select Party --</option>
+          ${ledgers.map(x => `<option value="${esc(x.key)}" ${x.key === v18StmtKey ? 'selected' : ''}>${esc(x.name)}${x.netBal > 0 ? ' (Due: ' + fmt(x.netBal) + ')' : (x.netBal < 0 ? ' (Jama: ' + fmt(Math.abs(x.netBal)) + ')' : '')}</option>`).join('')}
+        </select>
+        ${data ? `<button class="btn btn-pri btn-sm" onclick="printStmtV18()">Print / Share PDF</button>
+          <button class="btn btn-ok btn-sm" onclick="exportStmtCsvV18()">Excel (.csv)</button>
+          ${data.led.phone ? `<button class="btn btn-out btn-sm" onclick="waPartyBalance('${escJs(data.led.key)}')">WA</button>` : ''}` : ''}
+      </div>
+    </div>
+    ${data ? `
+      <div class="tbl-wrap"><table>
+        <tr><th>Date</th><th>Txn Type</th><th>Ref / Mode</th><th>Particulars</th><th class="txt-r">Sale (Dr)</th><th class="txt-r">Money-In (Cr)</th><th class="txt-r">Balance</th></tr>
+        ${data.opening !== 0 ? `<tr style="background:#f8fafc;"><td>-</td><td><span class="badge">Opening</span></td><td>-</td><td class="mut">Opening balance prior to ${esc(fmtDateIN(f))}</td><td class="txt-r">-</td><td class="txt-r">-</td><td class="txt-r">${fmtBal(data.opening)}</td></tr>` : ''}
+        ${data.rows.length ? data.rows.map(r => `<tr>
+          <td style="white-space:nowrap;">${esc(fmtDateIN(r.date))}</td>
+          <td><span class="badge ${r.type === 'BILL' ? 'b-pri' : 'b-ok'}">${r.type === 'BILL' ? 'Sale' : (r.type === 'PAY_UCHAK' ? 'Uchak' : 'Payment-In')}</span></td>
+          <td><b>${esc(r.ref)}</b></td>
+          <td class="mut">${esc(r.detail)}</td>
+          <td class="txt-r"><b>${r.debit ? fmt(r.debit) : '-'}</b></td>
+          <td class="txt-r" style="color:var(--ok);font-weight:700;">${r.credit ? fmt(r.credit) : '-'}</td>
+          <td class="txt-r" style="white-space:nowrap;">${fmtBal(r.running)}</td>
+        </tr>`).join('') : '<tr><td colspan="7" class="mut" style="text-align:center;padding:18px;">No transactions in this date range.</td></tr>'}
+      </table></div>
+      <div class="v18-stmt-foot">
+        <div><div class="stat-l">Opening Balance</div><div style="font-size:16px;font-weight:800;margin-top:3px;">${fmtBal(data.opening)}</div></div>
+        <div><div class="stat-l">Total Sale (Period)</div><div style="font-size:16px;font-weight:800;color:var(--pri);margin-top:3px;">${fmt(data.periodSale)}</div></div>
+        <div><div class="stat-l">Total Money-In (Period)</div><div style="font-size:16px;font-weight:800;color:var(--ok);margin-top:3px;">${fmt(data.periodIn)}</div></div>
+        <div><div class="stat-l">${data.closing < 0 ? 'Closing Advance / Jama' : 'Total Receivable'}</div><div style="font-size:18px;font-weight:800;margin-top:3px;">${fmtBal(data.closing)}</div></div>
+      </div>
+    ` : '<div class="mut" style="padding:26px;text-align:center;">Select a party above to generate Date-Range Party Statement.</div>'}
+  </div>`;
+}
+
+// ==================== 3B. DAY BOOK ====================
+function getDayBookDataV18(dt) {
+  const rows = [];
+  let saleTot = 0, cashIn = 0, upiIn = 0, cashOut = 0, upiOut = 0, supTot = 0;
+
+  (DB.jobs || []).forEach(j => {
+    if (j.date !== dt || j.docType === 'EST' || j.status === 'ESTIMATE' || !(Number(j.grandTotal) > 0)) return;
+    const amt = Number(j.grandTotal) || 0;
+    saleTot += amt;
+    rows.push({ kind: j.docType === 'SALE' ? 'Counter Sale' : 'Service Bill', badgeCls: 'b-pri', ref: j.jobNo, party: j.customerName, sub: (j.carNo || '') + (j.model ? ' ' + j.model : ''), inAmt: 0, outAmt: 0, billAmt: amt, src: 'JOB', id: j.id });
+  });
+
+  (DB.payments || []).forEach(p => {
+    if (p.date !== dt) return;
+    const amt = Number(p.amount) || 0;
+    if (p.type === 'IN') {
+      if (p.mode === 'Cash') cashIn += amt; else upiIn += amt;
+      rows.push({ kind: 'Payment In', badgeCls: 'b-ok', ref: p.mode, party: p.partyName, sub: p.note || '', inAmt: amt, outAmt: 0, billAmt: 0, src: 'PAY', id: p.id });
+    } else {
+      if (p.mode === 'Cash') cashOut += amt; else upiOut += amt;
+      rows.push({ kind: 'Out (' + (p.refType || 'Exp') + ')', badgeCls: 'b-err', ref: p.mode, party: p.partyName, sub: p.note || '', inAmt: 0, outAmt: amt, billAmt: 0, src: 'PAY', id: p.id });
+    }
+  });
+
+  (DB.supplierTx || []).forEach(s => {
+    if (s.date !== dt || s.txType !== 'BILL') return;
+    const amt = Number(s.amount) || 0;
+    supTot += amt;
+    rows.push({ kind: 'Supplier Bill', badgeCls: 'b-warn', ref: 'Credit', party: s.supplierName, sub: s.note || '', inAmt: 0, outAmt: 0, billAmt: amt, src: 'SUP', id: s.id });
+  });
+
+  return { dt, rows, saleTot, cashIn, upiIn, totIn: cashIn + upiIn, cashOut, upiOut, totOut: cashOut + upiOut, netCash: cashIn - cashOut, supTot };
+}
+
+function shiftDayBookV18(days) {
+  const cur = v18DayBookDate || todayStr();
+  const [y, m, d] = cur.split('-').map(Number);
+  const nd = new Date(y, m - 1, d + days);
+  v18DayBookDate = nd.getFullYear() + '-' + String(nd.getMonth() + 1).padStart(2, '0') + '-' + String(nd.getDate()).padStart(2, '0');
+  renderReports();
+}
+
+function exportDayBookCsvV18() {
+  const d = getDayBookDataV18(v18DayBookDate || todayStr());
+  downloadCsvV18('DayBook_' + d.dt + '.csv',
+    ['Date', 'Type', 'Ref/Mode', 'Party', 'Details', 'Billed', 'Money In', 'Money Out'],
+    d.rows.map(r => [d.dt, r.kind, r.ref, r.party, r.sub, r.billAmt || '', r.inAmt || '', r.outAmt || ''])
+  );
+}
+
+function printDayBookV18() {
+  const d = getDayBookDataV18(v18DayBookDate || todayStr());
+  const s = DB.settings || {};
+  const col = s.accentColor || '#1e40af';
+  const thS = `background:${col};color:#fff;padding:6.5px 7px;text-align:left;font-weight:700;`;
+  const thR = `background:${col};color:#fff;padding:6.5px 7px;text-align:right;font-weight:700;`;
+  const html = `<div class="inv-root" style="font-size:12.5px;">
+    <div style="display:flex;justify-content:space-between;border-bottom:1.5px solid #cbd5e1;padding-bottom:10px;margin-bottom:12px;">
+      <div><div style="font-size:19px;font-weight:800;">${esc(s.companyName || 'Auto Workshop')}</div><div style="font-size:11px;color:#475569;">${esc(s.address || '')}</div></div>
+      <div style="text-align:right;"><div style="font-size:15px;font-weight:800;color:${col};">DAY BOOK</div><div style="font-size:12px;font-weight:700;">Date: ${esc(fmtDateIN(d.dt))}</div></div>
+    </div>
+    <table style="width:100%;border-collapse:collapse;margin-bottom:14px;">
+      <thead><tr><th style="${thS}">Type</th><th style="${thS}">Ref/Mode</th><th style="${thS}">Party</th><th style="${thS}">Details</th><th style="${thR}">Billed</th><th style="${thR}">In</th><th style="${thR}">Out</th></tr></thead>
+      <tbody>${d.rows.length ? d.rows.map(r => `<tr>
+        <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;"><b>${esc(r.kind)}</b></td>
+        <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;">${esc(r.ref)}</td>
+        <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;">${esc(r.party)}</td>
+        <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;color:#475569;">${esc(r.sub || '-')}</td>
+        <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;text-align:right;">${r.billAmt ? fmt(r.billAmt) : '-'}</td>
+        <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;text-align:right;color:#15803d;font-weight:700;">${r.inAmt ? fmt(r.inAmt) : '-'}</td>
+        <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;text-align:right;color:#b91c1c;font-weight:700;">${r.outAmt ? fmt(r.outAmt) : '-'}</td>
+      </tr>`).join('') : '<tr><td colspan="7" style="padding:14px;text-align:center;color:#64748b;">No entries on this date.</td></tr>'}</tbody>
+    </table>
+    <div class="inv-keep-together" style="display:flex;justify-content:flex-end;">
+      <table style="width:280px;border-collapse:collapse;">
+        <tr><td style="padding:5px 8px;">Total Sales</td><td style="padding:5px 8px;text-align:right;font-weight:700;">${fmt(d.saleTot)}</td></tr>
+        <tr><td style="padding:5px 8px;">Money In (Cash ${fmt(d.cashIn)} / UPI ${fmt(d.upiIn)})</td><td style="padding:5px 8px;text-align:right;color:#15803d;font-weight:700;">${fmt(d.totIn)}</td></tr>
+        <tr><td style="padding:5px 8px;">Money Out</td><td style="padding:5px 8px;text-align:right;color:#b91c1c;font-weight:700;">${fmt(d.totOut)}</td></tr>
+        <tr style="background:#f1f5f9;"><td style="padding:6px 8px;font-weight:800;">Day Net Cash</td><td style="padding:6px 8px;text-align:right;font-weight:800;">${fmt(d.netCash)}</td></tr>
+      </table>
+    </div>
+  </div>`;
+  openPreviewModal(html, 'Day Book: ' + fmtDateIN(d.dt), { jobNo: 'DayBook_' + d.dt, carNo: '', custPhone: '', custName: '' });
+}
+
+function renderDayBookV18(box) {
+  if (!v18DayBookDate) v18DayBookDate = todayStr();
+  const d = getDayBookDataV18(v18DayBookDate);
+  box.innerHTML = `<div class="card">
+    <div class="card-hdr">
+      <h3>Day Book <span class="mut">(${esc(fmtDateIN(d.dt))})</span></h3>
+      <div class="row">
+        <button class="btn btn-out btn-sm" onclick="shiftDayBookV18(-1)">◀ Prev</button>
+        <input type="date" value="${esc(d.dt)}" onchange="v18DayBookDate=this.value;renderReports()" style="width:auto;padding:6px 9px;">
+        <button class="btn btn-out btn-sm" onclick="shiftDayBookV18(1)">Next ▶</button>
+        <button class="btn btn-out btn-sm" onclick="v18DayBookDate=todayStr();renderReports()">Today</button>
+        <button class="btn btn-pri btn-sm" onclick="printDayBookV18()">Print / PDF</button>
+        <button class="btn btn-ok btn-sm" onclick="exportDayBookCsvV18()">Excel (.csv)</button>
+      </div>
+    </div>
+    <div class="stats" style="margin-bottom:12px;">
+      <div class="stat"><div class="stat-l">Day Sales</div><div class="stat-v" style="font-size:17px;color:var(--pri)">${fmt(d.saleTot)}</div></div>
+      <div class="stat"><div class="stat-l">Money In</div><div class="stat-v" style="font-size:17px;color:var(--ok)">${fmt(d.totIn)}</div><div class="mut">Cash ${fmt(d.cashIn)} • UPI ${fmt(d.upiIn)}</div></div>
+      <div class="stat"><div class="stat-l">Money Out</div><div class="stat-v" style="font-size:17px;color:var(--err)">${fmt(d.totOut)}</div><div class="mut">Cash ${fmt(d.cashOut)} • UPI ${fmt(d.upiOut)}</div></div>
+      <div class="stat"><div class="stat-l">Net Cash (Day)</div><div class="stat-v" style="font-size:17px;color:${d.netCash >= 0 ? 'var(--ok)' : 'var(--err)'}">${fmt(d.netCash)}</div></div>
+      <div class="stat"><div class="stat-l">Supplier Credit</div><div class="stat-v" style="font-size:17px;color:var(--warn)">${fmt(d.supTot)}</div></div>
+    </div>
+    ${d.rows.length ? `<div class="tbl-wrap"><table>
+      <tr><th>Type</th><th>Ref / Mode</th><th>Party</th><th>Details</th><th class="txt-r">Billed</th><th class="txt-r">Money In</th><th class="txt-r">Money Out</th><th>Actions</th></tr>
+      ${d.rows.map(r => `<tr>
+        <td><span class="badge ${r.badgeCls}">${esc(r.kind)}</span></td>
+        <td><b>${esc(r.ref)}</b></td>
+        <td><b>${esc(r.party)}</b></td>
+        <td class="mut">${esc(r.sub || '-')}</td>
+        <td class="txt-r"><b>${r.billAmt ? fmt(r.billAmt) : '-'}</b></td>
+        <td class="txt-r" style="color:var(--ok);font-weight:700;">${r.inAmt ? fmt(r.inAmt) : '-'}</td>
+        <td class="txt-r" style="color:var(--err);font-weight:700;">${r.outAmt ? fmt(r.outAmt) : '-'}</td>
+        <td style="white-space:nowrap;">
+          ${r.src === 'JOB' ? `<button class="btn btn-out btn-sm" onclick="openBillModal('${r.id}')">Open</button> <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${r.id}')">Print</button> <button class="btn btn-warn btn-sm" onclick="shareJobBillPdf('${r.id}')">PDF</button>` : ''}
+          ${r.src === 'PAY' ? `<button class="btn btn-err btn-sm" onclick="delPay('${r.id}')">Del</button>` : ''}
+          ${r.src === 'SUP' ? `<button class="btn btn-err btn-sm" onclick="delSupTx('${r.id}')">Del</button>` : ''}
+        </td>
+      </tr>`).join('')}
+    </table></div>` : '<div class="mut" style="padding:18px;text-align:center;">No transactions recorded on ' + esc(fmtDateIN(d.dt)) + '.</div>'}
+  </div>`;
+}
+
+// ==================== HOOK REPORTS & BOOT ====================
+const _v18OrigRenderReports = renderReports;
+
+setRepTab = function(t) {
+  ensureV18UI();
+  repTab = t;
+  ['analysis', 'allsales', 'statement', 'daybook', 'party', 'mech', 'due'].forEach(x => {
+    const el = document.getElementById('rt-' + x);
+    if (el) el.classList.toggle('active', x === t);
+  });
+  renderReports();
+};
+
+renderReports = function() {
+  ensureV18UI();
+  if (repTab === 'allsales' || repTab === 'statement' || repTab === 'daybook') {
+    const f = document.getElementById('repFrom').value || '2020-01-01';
+    const t = document.getElementById('repTo').value || '2035-12-31';
+    const sales = getFilteredSales();
+    const pays = DB.payments.filter(p => p.date >= f && p.date <= t);
+    const totSales = sales.reduce((s, j) => s + (Number(j.grandTotal) || 0), 0);
+    const totParts = sales.reduce((s, j) => s + (Number(j.partsSub) || 0), 0);
+    const totLab = sales.reduce((s, j) => s + (Number(j.labourSub) || 0), 0);
+    const totIn = pays.filter(p => p.type === 'IN').reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const totOut = pays.filter(p => p.type === 'OUT').reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    document.getElementById('repKpis').innerHTML = `
+      <div class="stat"><div class="stat-l">Total Billed (${sales.length})</div><div class="stat-v" style="color:var(--pri)">${fmt(totSales)}</div></div>
+      <div class="stat"><div class="stat-l">Parts Revenue</div><div class="stat-v">${fmt(totParts)}</div></div>
+      <div class="stat"><div class="stat-l">Labour Revenue</div><div class="stat-v" style="color:#6d28d9">${fmt(totLab)}</div></div>
+      <div class="stat"><div class="stat-l">Total Inflow</div><div class="stat-v" style="color:var(--ok)">${fmt(totIn)}</div></div>
+      <div class="stat"><div class="stat-l">Total Outflow</div><div class="stat-v" style="color:var(--err)">${fmt(totOut)}</div></div>
+      <div class="stat"><div class="stat-l">Net Cashflow</div><div class="stat-v" style="color:${totIn - totOut >= 0 ? 'var(--ok)' : 'var(--err)'}">${fmt(totIn - totOut)}</div></div>
+    `;
+    const box = document.getElementById('repContent');
+    if (repTab === 'allsales') renderAllSalesV18(box);
+    else if (repTab === 'statement') renderPartyStatementV18(box);
+    else renderDayBookV18(box);
+  } else {
+    _v18OrigRenderReports();
+  }
+};
+
 // ==================== BOOT ====================
 document.addEventListener('click', e => {
   if (!e.target.closest('.ac-wrap')) document.querySelectorAll('.ac-list').forEach(x => x.classList.add('hidden'));
@@ -2807,6 +3516,7 @@ document.addEventListener('click', e => {
 
 (function boot() {
   initContactPickerUI();
+  ensureV18UI();
   const savedUrl = getApiUrl();
   if (savedUrl) {
     document.getElementById('apiUrlInp').value = savedUrl;
