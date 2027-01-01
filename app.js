@@ -846,7 +846,7 @@ function renderBoard() {
         <button class="btn btn-pri btn-sm" onclick="openBillModal('${j.id}')">${j.grandTotal > 0 ? 'Edit Bill' : 'Create Bill'}</button>
         ${j.docType !== 'SALE' ? `<button class="btn btn-out btn-sm" onclick="openJobModal('EDIT','${j.id}')">Edit Card</button>` : ''}
         ${j.docType !== 'SALE' ? `<button class="btn btn-out btn-sm" onclick="printMechanicCopy('${j.id}')">Mech Copy</button>` : ''}
-        ${j.grandTotal > 0 ? `<button class="btn btn-ok btn-sm" onclick="shareJobBillImage('${j.id}')">Share Image</button>` : ''}
+        ${j.grandTotal > 0 ? `<button class="btn btn-ok btn-sm" onclick="shareJobBillImage('${j.id}')">Share Img</button> <button class="btn btn-warn btn-sm" onclick="shareJobBillPdf('${j.id}')">Share PDF</button>` : ''}
         ${j.grandTotal > 0 ? `<button class="btn btn-out btn-sm" onclick="printCustomerDoc('${j.id}')">Print</button>` : ''}
         ${j.customerPhone ? `<button class="btn btn-out btn-sm" onclick="waReminder('${j.id}','AUTO')">WA Text</button>` : ''}
         ${j.status === 'READY' ? `<button class="btn btn-warn btn-sm" onclick="quickDeliver('${j.id}')">Deliver</button>` : ''}
@@ -860,17 +860,18 @@ function renderHistorySearch() {
   const q = document.getElementById('globalSearch').value.trim().toLowerCase();
   const box = document.getElementById('historyResult');
   if (q.length < 2) { box.innerHTML = ''; return; }
-  const hits = DB.jobs.filter(j => (j.carNo + ' ' + j.customerName + ' ' + j.customerPhone + ' ' + j.jobNo + ' ' + j.model).toLowerCase().indexOf(q) >= 0)
+  const hits = DB.jobs.filter(j => (j.carNo + ' ' + j.customerName + ' ' + j.customerPhone + ' ' + j.jobNo + ' ' + j.model + ' ' + (j.mechanics || '')).toLowerCase().indexOf(q) >= 0)
     .sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 12);
   if (!hits.length) { box.innerHTML = '<div class="mut">No matching service records found.</div>'; return; }
   box.innerHTML = `<div class="tbl-wrap"><table>
-    <tr><th>Date</th><th>Bill / Job</th><th>Vehicle</th><th>Customer</th><th>KM</th><th>Work</th><th>Total</th><th>Status</th><th></th></tr>
+    <tr><th>Date</th><th>Bill / Job</th><th>Vehicle</th><th>Customer</th><th>KM</th><th>Mechanic (Internal)</th><th>Work</th><th>Total</th><th>Status</th><th></th></tr>
     ${hits.map(j => `<tr>
       <td>${esc(fmtDateIN(j.date))}</td><td><b>${esc(j.jobNo)}</b></td><td><b>${esc(j.carNo)}</b> ${esc(j.model)}</td>
       <td>${esc(j.customerName)}<br><span class="mut">${esc(j.customerPhone)}</span></td><td>${j.odometer || '-'}</td>
-      <td style="max-width:220px;">${(j.complaints || []).slice(0, 3).map(esc).join(', ') || (j.parts || []).slice(0, 2).map(p => esc(p.name)).join(', ')}</td>
+      <td><span class="badge b-pri">${esc(j.mechanics || '-')}</span></td>
+      <td style="max-width:200px;">${(j.complaints || []).slice(0, 3).map(esc).join(', ') || (j.parts || []).slice(0, 2).map(p => esc(p.name)).join(', ')}</td>
       <td><b>${fmt(j.grandTotal)}</b></td><td><span class="badge">${esc(j.status)}</span></td>
-      <td><button class="btn btn-out btn-sm" onclick="openBillModal('${j.id}')">Open</button> <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${j.id}')">Print</button></td>
+      <td style="white-space:nowrap;"><button class="btn btn-out btn-sm" onclick="openBillModal('${j.id}')">Open</button> <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${j.id}')">Print</button></td>
     </tr>`).join('')}
   </table></div>`;
 }
@@ -1204,8 +1205,12 @@ function openBillModal(id, forceDocType) {
   document.getElementById('btnEstToJob').classList.toggle('hidden', !(docType === 'EST' || (j && j.status === 'ESTIMATE')));
 
   const compRef = document.getElementById('bCompRef');
-  if (j && j.complaints && j.complaints.length) {
-    compRef.innerHTML = '<b>Complaints:</b> ' + j.complaints.map(esc).join(' • ') + (j.note ? '<br><b>Note:</b> ' + esc(j.note) : '');
+  const refBits = [];
+  if (j && j.mechanics) refBits.push('<b>Mechanic (Workshop Only):</b> ' + esc(j.mechanics));
+  if (j && j.complaints && j.complaints.length) refBits.push('<b>Complaints:</b> ' + j.complaints.map(esc).join(' • '));
+  if (j && j.note) refBits.push('<b>Note:</b> ' + esc(j.note));
+  if (refBits.length) {
+    compRef.innerHTML = refBits.join('<br>');
     compRef.classList.remove('hidden');
   } else compRef.classList.add('hidden');
 
@@ -1883,7 +1888,7 @@ function renderAllTx() {
       <td class="mut">${esc(x.sub || '-')}</td>
       <td class="txt-r"><b>${fmt(x.amount)}</b></td>
       <td>
-        ${x.src === 'JOB' ? `<button class="btn btn-ok btn-sm" onclick="shareJobBillImage('${x.id}')">Share</button> <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${x.id}')">Print</button> <button class="btn btn-out btn-sm" onclick="openBillModal('${x.id}')">Open</button>` : ''}
+        ${x.src === 'JOB' ? `<button class="btn btn-ok btn-sm" onclick="shareJobBillImage('${x.id}')">Img</button> <button class="btn btn-warn btn-sm" onclick="shareJobBillPdf('${x.id}')">PDF</button> <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${x.id}')">Print</button> <button class="btn btn-out btn-sm" onclick="openBillModal('${x.id}')">Open</button>` : ''}
         ${x.src === 'PAY' ? `<button class="btn btn-err btn-sm" onclick="delPay('${x.id}')">Del</button>` : ''}
         ${x.src === 'SUP' ? `<button class="btn btn-err btn-sm" onclick="delSupTx('${x.id}')">Del</button>` : ''}
       </td>
@@ -2110,12 +2115,12 @@ function renderReports() {
     <div class="card"><div class="card-hdr"><h3>Top Labour Services</h3></div>${topL.length ? `<table><tr><th>Service</th><th class="txt-r">Revenue</th></tr>${topL.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="txt-r"><b>${fmt(v)}</b></td></tr>`).join('')}</table>` : '<div class="mut">No data.</div>'}</div>`;
   } else if (repTab === 'allsales') {
     box.innerHTML = `<div class="card"><div class="tbl-wrap"><table>
-      <tr><th>Date</th><th>Bill No</th><th>Type</th><th>Customer</th><th>Vehicle</th><th>Parts</th><th>Labour</th><th>Total</th><th>Paid</th><th>Due</th><th></th></tr>
+      <tr><th>Date</th><th>Bill No</th><th>Type</th><th>Customer</th><th>Vehicle</th><th>Mechanic</th><th>Parts</th><th>Labour</th><th>Total</th><th>Paid</th><th>Due</th><th></th></tr>
       ${sales.sort((a, b) => (b.date || '').localeCompare(a.date || '')).map(j => `<tr>
         <td>${esc(fmtDateIN(j.date))}</td><td><b>${esc(j.jobNo)}</b></td><td>${esc(j.docType)}</td>
-        <td>${esc(j.customerName)}</td><td>${esc(j.carNo)}</td><td>${j.partsSub}</td><td>${j.labourSub}</td>
+        <td>${esc(j.customerName)}</td><td>${esc(j.carNo)}</td><td><span class="mut">${esc(j.mechanics || '-')}</span></td><td>${j.partsSub}</td><td>${j.labourSub}</td>
         <td><b>${fmt(j.grandTotal)}</b></td><td style="color:var(--ok)">${j.paidTotal}</td><td style="color:var(--err)">${j.balance}</td>
-        <td><button class="btn btn-ok btn-sm" onclick="shareJobBillImage('${j.id}')">Share</button> <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${j.id}')">Print</button></td>
+        <td style="white-space:nowrap;"><button class="btn btn-ok btn-sm" onclick="shareJobBillImage('${j.id}')">Img</button> <button class="btn btn-warn btn-sm" onclick="shareJobBillPdf('${j.id}')">PDF</button> <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${j.id}')">Print</button></td>
       </tr>`).join('')}
     </table></div></div>`;
   } else if (repTab === 'party') {

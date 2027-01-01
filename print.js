@@ -5,6 +5,7 @@
 let lastPrintHTML = '';
 let lastPrintMeta = { jobNo: 'Invoice', carNo: '', custPhone: '', custName: '' };
 let _h2cPromise = null;
+let _jspdfPromise = null;
 
 function esc(s) {
   return String(s === undefined || s === null ? '' : s)
@@ -200,7 +201,6 @@ function buildInvoiceHTML(j, isEst) {
       <div style="text-align:right;min-width:185px;">
         <div><b>${isEst ? 'Estimate No.:' : 'Invoice No.:'}</b> ${esc(j.jobNo)}</div>
         <div><b>Date:</b> ${esc(fmtDateIN(j.date))}</div>
-        ${j.mechanics && !isEst ? `<div><b>Technician:</b> ${esc(j.mechanics)}</div>` : ''}
       </div>
     </div>
 
@@ -360,12 +360,24 @@ function buildMechanicHTML(j) {
 }
 
 // ========== PREVIEW, DIRECT PRINT & HD WHATSAPP IMAGE SHARE ==========
+function ensurePreviewPdfBtn() {
+  const imgBtn = document.getElementById('btnShareImg');
+  if (!imgBtn || document.getElementById('btnSharePdf')) return;
+  const pdfBtn = document.createElement('button');
+  pdfBtn.id = 'btnSharePdf';
+  pdfBtn.className = 'btn btn-warn btn-sm';
+  pdfBtn.textContent = 'Share PDF (WA)';
+  pdfBtn.onclick = shareBillPdf;
+  imgBtn.insertAdjacentElement('afterend', pdfBtn);
+}
+
 function openPreviewModal(html, title, meta) {
   lastPrintHTML = html;
   lastPrintMeta = meta || { jobNo: 'Invoice', carNo: '', custPhone: '', custName: '' };
   document.getElementById('prevTitle').textContent = title || 'Invoice Preview';
   document.getElementById('previewBody').innerHTML = html;
   document.getElementById('printArea').innerHTML = html;
+  ensurePreviewPdfBtn();
   openModal('previewModal');
 }
 
@@ -439,10 +451,24 @@ function ensureHtml2Canvas() {
   return _h2cPromise;
 }
 
-async function renderHTMLToPngBlob(htmlStr) {
+function ensureJsPDF() {
+  if (window.jspdf && window.jspdf.jsPDF) return Promise.resolve();
+  if (_jspdfPromise) return _jspdfPromise;
+  _jspdfPromise = new Promise((resolve, reject) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+    sc.crossOrigin = 'anonymous';
+    sc.onload = () => resolve();
+    sc.onerror = () => { _jspdfPromise = null; reject(new Error('Failed to load PDF library. Check internet connection.')); };
+    document.head.appendChild(sc);
+  });
+  return _jspdfPromise;
+}
+
+async function renderHTMLToCanvasData(htmlStr) {
   await ensureHtml2Canvas();
   const stage = document.createElement('div');
-  stage.style.cssText = 'position:fixed;left:-10000px;top:0;width:780px;background:#ffffff;z-index:-1;';
+  stage.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;background:#ffffff;z-index:-1;';
   stage.innerHTML = htmlStr;
   document.body.appendChild(stage);
 
@@ -450,7 +476,7 @@ async function renderHTMLToPngBlob(htmlStr) {
   if (root) {
     root.style.width = '794px';
     root.style.maxWidth = 'none';
-    root.style.padding = '28px 30px';
+    root.style.padding = '26px 28px';
     root.style.border = 'none';
     root.style.boxShadow = 'none';
     root.style.margin = '0';
@@ -458,31 +484,111 @@ async function renderHTMLToPngBlob(htmlStr) {
   const imgs = Array.from(stage.querySelectorAll('img'));
   await Promise.all(imgs.map(im => im.complete ? Promise.resolve() : new Promise(r => { im.onload = r; im.onerror = r; setTimeout(r, 2500); })));
 
+  // Collect clean row/section break Y-coordinates (at scale 2) so multi-page A4 PDF never cuts text mid-line
+  const targetEl = root || stage;
+  const rootRect = targetEl.getBoundingClientRect();
+  const scale = 2;
+  const breakSet = new Set();
+  targetEl.querySelectorAll('tr, .inv-keep-together').forEach(el => {
+    const r = el.getBoundingClientRect();
+    const topY = Math.round((r.top - rootRect.top) * scale);
+    const botY = Math.round((r.bottom - rootRect.top) * scale);
+    if (topY > 0) breakSet.add(topY);
+    if (botY > 0) breakSet.add(botY);
+  });
+  const breakYs = Array.from(breakSet).sort((a, b) => a - b);
+
   async function capture(hideQr) {
     if (hideQr) stage.querySelectorAll('.qr-ext-img').forEach(x => { x.style.display = 'none'; });
-    const canvas = await window.html2canvas(root || stage, {
-      scale: 2, useCORS: true, allowTaint: false, backgroundColor: '#ffffff', logging: false
+    const canvas = await window.html2canvas(targetEl, {
+      scale, useCORS: true, allowTaint: false, backgroundColor: '#ffffff', logging: false
     });
-    return await new Promise((resolve, reject) => {
-      try { canvas.toBlob(b => b ? resolve(b) : reject(new Error('Image export failed')), 'image/png', 0.95); }
-      catch (e) { reject(e); }
-    });
+    // Test CORS cleanliness
+    canvas.toDataURL('image/jpeg', 0.5);
+    return canvas;
   }
 
-  let blob;
-  try { blob = await capture(false); }
-  catch (e) { blob = await capture(true); }
+  let canvas;
+  try { canvas = await capture(false); }
+  catch (e) { canvas = await capture(true); }
   finally { document.body.removeChild(stage); }
-  return blob;
+
+  return { canvas, breakYs };
+}
+
+async function renderHTMLToPngBlob(htmlStr) {
+  const { canvas } = await renderHTMLToCanvasData(htmlStr);
+  return await new Promise((resolve, reject) => {
+    try { canvas.toBlob(b => b ? resolve(b) : reject(new Error('Image export failed')), 'image/png', 0.95); }
+    catch (e) { reject(e); }
+  });
+}
+
+async function renderHTMLToPdfBlob(htmlStr) {
+  await Promise.all([ensureHtml2Canvas(), ensureJsPDF()]);
+  const { canvas, breakYs } = await renderHTMLToCanvasData(htmlStr);
+  const { jsPDF } = window.jspdf;
+
+  const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4', compress: true });
+  const marginX = 10;
+  const marginY = 10;
+  const usableW = 210 - marginX * 2; // 190mm full A4 width
+  const usableH = 297 - marginY * 2; // 277mm full A4 height
+  const pxPerMm = canvas.width / usableW;
+  const maxPagePx = Math.floor(usableH * pxPerMm);
+
+  let curY = 0;
+  let pageNum = 0;
+
+  while (curY < canvas.height - 2) {
+    let nextY = Math.min(curY + maxPagePx, canvas.height);
+
+    // Snap page break to a clean row boundary if more pages remain
+    if (nextY < canvas.height) {
+      const minBreakY = curY + Math.floor(maxPagePx * 0.45);
+      let bestBreak = -1;
+      for (let i = 0; i < breakYs.length; i++) {
+        const y = breakYs[i];
+        if (y >= minBreakY && y <= nextY) bestBreak = y;
+      }
+      if (bestBreak > curY) nextY = bestBreak;
+    }
+
+    const sliceH = Math.max(1, nextY - curY);
+    const sliceCanvas = document.createElement('canvas');
+    sliceCanvas.width = canvas.width;
+    sliceCanvas.height = sliceH;
+    const sctx = sliceCanvas.getContext('2d');
+    sctx.fillStyle = '#ffffff';
+    sctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+    sctx.drawImage(canvas, 0, curY, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+
+    if (pageNum > 0) pdf.addPage('a4', 'p');
+    const sliceMmH = sliceH / pxPerMm;
+    pdf.addImage(sliceCanvas.toDataURL('image/jpeg', 0.92), 'JPEG', marginX, marginY, usableW, sliceMmH, undefined, 'FAST');
+
+    curY = nextY;
+    pageNum++;
+  }
+
+  return pdf.output('blob');
+}
+
+function getSafeShareName(meta, ext) {
+  const safeNo = String((meta && meta.jobNo) || 'Invoice').replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeCar = String((meta && meta.carNo) || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  return {
+    safeNo,
+    safeCar,
+    fileName: 'Bill_' + safeNo + (safeCar ? '_' + safeCar : '') + '.' + ext
+  };
 }
 
 async function shareBillImageCore(htmlStr, meta) {
   toast('Generating HD invoice image...');
   try {
     const blob = await renderHTMLToPngBlob(htmlStr);
-    const safeNo = String((meta && meta.jobNo) || 'Invoice').replace(/[^a-zA-Z0-9_-]/g, '');
-    const safeCar = String((meta && meta.carNo) || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    const fileName = 'Bill_' + safeNo + (safeCar ? '_' + safeCar : '') + '.png';
+    const { safeNo, safeCar, fileName } = getSafeShareName(meta, 'png');
     const file = new File([blob], fileName, { type: 'image/png' });
 
     if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -521,9 +627,49 @@ async function shareBillImageCore(htmlStr, meta) {
   }
 }
 
+async function shareBillPdfCore(htmlStr, meta) {
+  toast('Generating A4 PDF...');
+  try {
+    const blob = await renderHTMLToPdfBlob(htmlStr);
+    const { safeNo, safeCar, fileName } = getSafeShareName(meta, 'pdf');
+    const file = new File([blob], fileName, { type: 'application/pdf' });
+
+    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          files: [file],
+          title: (DB.settings.companyName || 'Workshop') + ' - ' + safeNo,
+          text: (DB.settings.companyName || 'Workshop') + ' Invoice ' + safeNo + (safeCar ? ' (' + safeCar + ')' : '')
+        });
+        toast('Invoice PDF shared.');
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+      }
+    }
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast('A4 PDF downloaded! Ready to send on WhatsApp.');
+  } catch (err) {
+    alert('PDF share error: ' + (err && err.message ? err.message : err));
+  }
+}
+
 function shareBillImage() {
   if (!lastPrintHTML) return;
   shareBillImageCore(lastPrintHTML, lastPrintMeta);
+}
+
+function shareBillPdf() {
+  if (!lastPrintHTML) return;
+  shareBillPdfCore(lastPrintHTML, lastPrintMeta);
 }
 
 function shareJobBillImage(jobId) {
@@ -534,6 +680,16 @@ function shareJobBillImage(jobId) {
   lastPrintHTML = html;
   lastPrintMeta = { jobNo: j.jobNo, carNo: j.carNo, custPhone: j.customerPhone, custName: j.customerName };
   shareBillImageCore(html, lastPrintMeta);
+}
+
+function shareJobBillPdf(jobId) {
+  const j = DB.jobs.find(x => x.id === jobId);
+  if (!j) return;
+  const isEst = j.status === 'ESTIMATE' || j.docType === 'EST';
+  const html = buildInvoiceHTML(j, isEst);
+  lastPrintHTML = html;
+  lastPrintMeta = { jobNo: j.jobNo, carNo: j.carNo, custPhone: j.customerPhone, custName: j.customerName };
+  shareBillPdfCore(html, lastPrintMeta);
 }
 
 // ========== WHATSAPP TEXT SHARE / REMINDER ==========

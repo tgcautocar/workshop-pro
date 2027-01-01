@@ -1,4 +1,4 @@
-const CACHE = 'workshop-pro-v9';
+const CACHE = 'workshop-pro-v11';
 const ASSETS = ['./', './index.html', './style.css', './app.js', './print.js', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', e => {
