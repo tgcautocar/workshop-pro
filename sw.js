@@ -1,5 +1,5 @@
-const CACHE = 'workshop-pro-v13';
-const ASSETS = ['./', './index.html', './style.css', './app.js', './print.js', './manifest.json', './icon.svg'];
+const CACHE = 'workshop-pro-v15';
+const ASSETS = ['./', './index.html', './style.css', './app.js', './print.js', './manifest.json', './logo.png'];
 
 self.addEventListener('install', e => {
   self.skipWaiting();
