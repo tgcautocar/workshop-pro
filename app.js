@@ -3510,13 +3510,14 @@ renderReports = function() {
 };
 
 // =========================================================================
-// WORKSHOP PRO v20 — CLEAN INLINE-SEARCH WORKSPACE (SALE / BILL / EST / JOB)
+// WORKSHOP PRO v21 — DESKTOP SPREADSHEET + MOBILE 2-ROW CARD WORKSPACE
 // =========================================================================
 let _v19Built = false;
 let _v20AcState = { kind: '', idx: -1, items: [], hi: -1, anchor: null };
 
 function injectV19Styles() {
-  if (document.getElementById('wp19Styles')) return;
+  const oldSt = document.getElementById('wp19Styles');
+  if (oldSt) oldSt.remove();
   const st = document.createElement('style');
   st.id = 'wp19Styles';
   st.textContent = `
@@ -3584,7 +3585,7 @@ function injectV19Styles() {
       box-shadow: 0 -2px 8px rgba(15, 23, 42, .04);
     }
 
-    /* V20 BILL / SALE / ESTIMATE WORKSPACE */
+    /* V21 BILL / SALE / ESTIMATE WORKSPACE */
     .v19-topbar {
       background: #ffffff;
       border-bottom: 1px solid #dde3ec;
@@ -3671,7 +3672,7 @@ function injectV19Styles() {
     }
     .v19-meta-in:focus { border-bottom-color: #0074e4 !important; }
 
-    /* CLEAN SPREADSHEET TABLE (NO EXTRA SEARCH BAR) */
+    /* DESKTOP SPREADSHEET TABLE */
     .v19-sheet {
       background: #ffffff;
       border: 1px solid #dce3ee;
@@ -3781,12 +3782,12 @@ function injectV19Styles() {
       background: #ffffff;
       border: 1px solid #cbd5e1;
       border-radius: 8px;
-      box-shadow: 0 14px 32px rgba(15, 23, 42, .18);
+      box-shadow: 0 14px 32px rgba(15, 23, 42, .22);
       max-height: 270px;
       overflow-y: auto;
     }
     .v20-ac-row {
-      padding: 8px 11px;
+      padding: 9px 11px;
       cursor: pointer;
       border-bottom: 1px solid #f1f5f9;
       display: flex;
@@ -3800,7 +3801,7 @@ function injectV19Styles() {
     .v20-ac-row.match { background: #f0fdf4; }
     .v20-ac-row.match.hi { background: #dcfce7; }
     .v20-ac-new {
-      padding: 8px 11px;
+      padding: 9px 11px;
       font-size: 12px;
       color: #0074e4;
       background: #f8fafc;
@@ -3862,11 +3863,207 @@ function injectV19Styles() {
       box-shadow: 0 -2px 10px rgba(15, 23, 42, .05);
     }
 
+    /* TABLET BREAKPOINT */
     @media (max-width: 900px) {
       .v19-head-grid, .v19-bot-grid { grid-template-columns: 1fr; gap: 10px; }
       .v19-body { padding: 10px 10px 18px; }
       .v19-topbar, .v19-footer { padding: 10px 12px; }
       .v19-meta-row { grid-template-columns: 92px 1fr; }
+    }
+
+    /* =====================================================================
+       MOBILE CLEAN MULTI-ROW CARD LAYOUT (FULL-WIDTH ITEM NAME, ZERO SCROLL)
+       ===================================================================== */
+    @media (max-width: 768px) {
+      .v19-sheet-hint { display: none; }
+      .v19-tbl-wrap { overflow-x: visible !important; }
+      .v19-tbl { min-width: 0 !important; display: block !important; width: 100% !important; }
+      .v19-tbl thead { display: none !important; }
+      .v19-tbl tbody, .v19-tbl tfoot { display: block !important; width: 100% !important; }
+
+      .v19-tbl tbody tr {
+        display: grid !important;
+        gap: 7px 6px;
+        padding: 10px 10px 9px !important;
+        border-bottom: 1.5px solid #e2e8f0 !important;
+        background: #ffffff !important;
+      }
+      .v19-tbl tbody tr:nth-child(even) { background: #fbfcfe !important; }
+      .v19-tbl tbody td {
+        display: block !important;
+        border: none !important;
+        padding: 0 !important;
+        width: auto !important;
+        min-width: 0 !important;
+        background: transparent !important;
+      }
+
+      /* TINY FIELD LABELS ABOVE MOBILE INPUTS */
+      .v19-tbl tbody td[data-lbl]::before {
+        content: attr(data-lbl);
+        display: block;
+        font-size: 10px;
+        font-weight: 700;
+        color: #64748b;
+        text-transform: uppercase;
+        letter-spacing: .03em;
+        margin-bottom: 3px;
+      }
+
+      /* CRISP TAPPABLE INPUTS ON MOBILE */
+      .v19-cell-in {
+        border: 1px solid #cbd5e1 !important;
+        background: #ffffff !important;
+        border-radius: 7px !important;
+        padding: 7px 8px !important;
+        font-size: 13.5px !important;
+      }
+      .v19-cell-in:focus {
+        border-color: #0074e4 !important;
+        box-shadow: 0 0 0 2px rgba(0, 116, 228, .15) !important;
+      }
+
+      /* PARTS TABLE: ROW 1 = # + FULL-WIDTH NAME | ROW 2 = QTY + UNIT + RATE + DISC | ROW 3 = AMT + ORDER */
+      .v20-parts-tbl tbody tr {
+        grid-template-columns: 28px 34px 64px 1fr 1.15fr;
+      }
+      .v20-parts-tbl tbody td:nth-child(1) {
+        grid-column: 1 / 2;
+        grid-row: 1;
+        display: flex !important;
+        align-items: center;
+        justify-content: center;
+        background: #eef2f7 !important;
+        color: #475569;
+        border-radius: 7px;
+        font-size: 12px;
+        font-weight: 800;
+        min-height: 36px;
+      }
+      .v20-parts-tbl tbody td:nth-child(2) {
+        grid-column: 2 / 6;
+        grid-row: 1;
+      }
+      .v20-parts-tbl tbody td:nth-child(2) .v19-cell-in {
+        font-size: 14px !important;
+        font-weight: 700 !important;
+        padding: 8px 10px !important;
+      }
+      .v20-parts-tbl tbody td:nth-child(3) { grid-column: 1 / 3; grid-row: 2; }
+      .v20-parts-tbl tbody td:nth-child(4) { grid-column: 3 / 4; grid-row: 2; }
+      .v20-parts-tbl tbody td:nth-child(5) { grid-column: 4 / 5; grid-row: 2; }
+      .v20-parts-tbl tbody td:nth-child(6) { grid-column: 5 / 6; grid-row: 2; }
+      .v20-parts-tbl tbody td:nth-child(7) {
+        grid-column: 1 / 4;
+        grid-row: 3;
+        display: flex !important;
+        align-items: center;
+        gap: 6px;
+        padding-top: 3px !important;
+      }
+      .v20-parts-tbl tbody td:nth-child(7)::before {
+        content: 'Amount:';
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #64748b;
+      }
+      .v20-parts-tbl tbody td:nth-child(7) .v19-amt {
+        padding: 0;
+        text-align: left;
+        font-size: 15px;
+        color: #0074e4;
+      }
+      .v20-parts-tbl tbody td:nth-child(8) {
+        grid-column: 4 / 6;
+        grid-row: 3;
+        display: flex !important;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 5px;
+        padding-top: 3px !important;
+      }
+
+      /* LABOUR TABLE: ROW 1 = # + FULL-WIDTH SERVICE | ROW 2 = CHARGE + DISC | ROW 3 = AMT + ORDER */
+      .v20-lab-tbl tbody tr {
+        grid-template-columns: 28px 1fr 1.15fr;
+      }
+      .v20-lab-tbl tbody td:nth-child(1) {
+        grid-column: 1 / 2;
+        grid-row: 1;
+        display: flex !important;
+        align-items: center;
+        justify-content: center;
+        background: #eef2f7 !important;
+        color: #475569;
+        border-radius: 7px;
+        font-size: 12px;
+        font-weight: 800;
+        min-height: 36px;
+      }
+      .v20-lab-tbl tbody td:nth-child(2) {
+        grid-column: 2 / 4;
+        grid-row: 1;
+      }
+      .v20-lab-tbl tbody td:nth-child(2) .v19-cell-in {
+        font-size: 14px !important;
+        font-weight: 700 !important;
+        padding: 8px 10px !important;
+      }
+      .v20-lab-tbl tbody td:nth-child(3) { grid-column: 1 / 3; grid-row: 2; }
+      .v20-lab-tbl tbody td:nth-child(4) { grid-column: 3 / 4; grid-row: 2; }
+      .v20-lab-tbl tbody td:nth-child(5) {
+        grid-column: 1 / 3;
+        grid-row: 3;
+        display: flex !important;
+        align-items: center;
+        gap: 6px;
+        padding-top: 3px !important;
+      }
+      .v20-lab-tbl tbody td:nth-child(5)::before {
+        content: 'Amount:';
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #64748b;
+      }
+      .v20-lab-tbl tbody td:nth-child(5) .v19-amt {
+        padding: 0;
+        text-align: left;
+        font-size: 15px;
+        color: #0074e4;
+      }
+      .v20-lab-tbl tbody td:nth-child(6) {
+        grid-column: 3 / 4;
+        grid-row: 3;
+        display: flex !important;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 5px;
+        padding-top: 3px !important;
+      }
+
+      .v19-icobtn { padding: 5px 9px; font-size: 12px; }
+
+      /* CLEAN MOBILE FOOTER ROW */
+      .v19-tbl tfoot tr.v19-tfoot {
+        display: flex !important;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 10px !important;
+        background: #f8fafc !important;
+        border-top: 1.5px solid #dce3ee;
+      }
+      .v19-tbl tfoot tr.v19-tfoot td {
+        display: inline-flex !important;
+        align-items: center;
+        border: none !important;
+        padding: 0 !important;
+        background: transparent !important;
+      }
+      .v19-tbl tfoot tr.v19-tfoot td:last-child { display: none !important; }
+      #v19PartsQtyTot::before { content: 'Qty: '; color: #64748b; font-weight: 600; margin-right: 3px; }
+      .v20-ac-pop { max-height: 215px; }
     }
   `;
   document.head.appendChild(st);
@@ -3883,7 +4080,7 @@ function buildV19BillWorkspace() {
     <input type="hidden" id="bDocType">
 
     <div class="v19-topbar">
-      <div class="row" style="gap:14px;">
+      <div class="row" style="gap:10px;">
         <h3 id="bmTitle" class="v19-title">Sale</h3>
         <div id="v19PayModeWrap" class="v19-payseg" title="Quick Payment Mode">
           <button type="button" id="v19PmCredit" onclick="setV19PayMode('CREDIT')">Credit</button>
@@ -4079,13 +4276,16 @@ function v20PositionAc(anchor) {
   const pop = v20GetAcPop();
   if (!anchor) return;
   const r = anchor.getBoundingClientRect();
-  const popW = Math.min(Math.max(r.width + 60, 300), window.innerWidth - 16);
-  let left = Math.min(r.left, window.innerWidth - popW - 8);
+  const vpW = (window.visualViewport && window.visualViewport.width) || window.innerWidth;
+  const vpH = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+  const isMob = vpW <= 768;
+  const popW = isMob ? (vpW - 16) : Math.min(Math.max(r.width + 60, 300), vpW - 16);
+  let left = isMob ? 8 : Math.min(r.left, vpW - popW - 8);
   if (left < 8) left = 8;
-  const spaceBelow = window.innerHeight - r.bottom - 10;
+  const spaceBelow = vpH - r.bottom - 10;
   pop.style.width = popW + 'px';
   pop.style.left = left + 'px';
-  if (spaceBelow < 180 && r.top > 220) {
+  if (spaceBelow < 150 && r.top > 180) {
     pop.style.top = 'auto';
     pop.style.bottom = (window.innerHeight - r.top + 3) + 'px';
   } else {
@@ -4354,26 +4554,26 @@ function v20BuildPartRowHTML(p, i) {
         onfocus="if(this.value.trim())v20OnItemInput('part',${i},this)"
         onkeydown="v20OnItemKey('part',${i},event)">
     </td>
-    <td style="width:74px;">
+    <td data-lbl="Qty" style="width:74px;">
       <input id="v20PQty_${i}" class="v19-cell-in v19-cell-num" type="number" step="0.5" value="${p.qty}"
         oninput="billParts[${i}].qty=Number(this.value)||0;recalcBill()"
         onkeydown="v20OnCellEnter('part',${i},'qty',event)">
     </td>
-    <td style="width:74px;">
+    <td data-lbl="Unit" style="width:74px;">
       <select class="v19-cell-in" style="padding:5px 3px !important;" onchange="billParts[${i}].unit=this.value">${uOpts}</select>
     </td>
-    <td style="width:108px;">
+    <td data-lbl="Rate ₹" style="width:108px;">
       <input id="v20PRate_${i}" class="v19-cell-in v19-cell-num" type="number" value="${p.rate}"
         oninput="billParts[${i}].rate=Number(this.value)||0;recalcBill()"
         onkeydown="v20OnCellEnter('part',${i},'rate',event)">
     </td>
-    <td style="width:128px;">
+    <td data-lbl="Discount" style="width:128px;">
       <div class="row" style="gap:3px;flex-wrap:nowrap;">
         <input id="v20PDisc_${i}" class="v19-cell-in v19-cell-num" type="number" value="${p.discVal || 0}"
           oninput="billParts[${i}].discVal=Number(this.value)||0;recalcBill()"
           onkeydown="v20OnCellEnter('part',${i},'disc',event)"
           style="min-width:0;flex:1;">
-        <select class="v19-cell-in" onchange="billParts[${i}].discType=this.value;recalcBill()" style="width:48px;padding:5px 2px !important;">
+        <select class="v19-cell-in" onchange="billParts[${i}].discType=this.value;recalcBill()" style="width:46px;padding:5px 2px !important;">
           <option value="RS" ${p.discType === 'RS' ? 'selected' : ''}>₹</option>
           <option value="PCT" ${p.discType === 'PCT' ? 'selected' : ''}>%</option>
         </select>
@@ -4403,18 +4603,18 @@ function v20BuildLabRowHTML(l, i) {
         onfocus="if(this.value.trim())v20OnItemInput('lab',${i},this)"
         onkeydown="v20OnItemKey('lab',${i},event)">
     </td>
-    <td style="width:120px;">
+    <td data-lbl="Charge ₹" style="width:120px;">
       <input id="v20LRate_${i}" class="v19-cell-in v19-cell-num" type="number" value="${l.rate}"
         oninput="billLabour[${i}].rate=Number(this.value)||0;recalcBill()"
         onkeydown="v20OnCellEnter('lab',${i},'rate',event)">
     </td>
-    <td style="width:136px;">
+    <td data-lbl="Discount" style="width:136px;">
       <div class="row" style="gap:3px;flex-wrap:nowrap;">
         <input id="v20LDisc_${i}" class="v19-cell-in v19-cell-num" type="number" value="${l.discVal || 0}"
           oninput="billLabour[${i}].discVal=Number(this.value)||0;recalcBill()"
           onkeydown="v20OnCellEnter('lab',${i},'disc',event)"
           style="min-width:0;flex:1;">
-        <select class="v19-cell-in" onchange="billLabour[${i}].discType=this.value;recalcBill()" style="width:48px;padding:5px 2px !important;">
+        <select class="v19-cell-in" onchange="billLabour[${i}].discType=this.value;recalcBill()" style="width:46px;padding:5px 2px !important;">
           <option value="RS" ${l.discType === 'RS' ? 'selected' : ''}>₹</option>
           <option value="PCT" ${l.discType === 'PCT' ? 'selected' : ''}>%</option>
         </select>
@@ -4477,7 +4677,7 @@ recalcBill = function() {
 renderBillLines = function() {
   v20EnsureTrailingBlankRows();
 
-  document.getElementById('bPartsList').innerHTML = `<div class="v19-tbl-wrap"><table class="v19-tbl">
+  document.getElementById('bPartsList').innerHTML = `<div class="v19-tbl-wrap"><table class="v19-tbl v20-parts-tbl">
     <thead><tr>
       <th style="text-align:center;width:34px;">#</th>
       <th>Item</th>
@@ -4498,7 +4698,7 @@ renderBillLines = function() {
     </tr></tfoot>
   </table></div>`;
 
-  document.getElementById('bLabList').innerHTML = `<div class="v19-tbl-wrap"><table class="v19-tbl">
+  document.getElementById('bLabList').innerHTML = `<div class="v19-tbl-wrap"><table class="v19-tbl v20-lab-tbl">
     <thead><tr>
       <th style="text-align:center;width:34px;">#</th>
       <th>Service / Labour</th>
@@ -4533,7 +4733,7 @@ function initV19Workspace() {
   initContactPickerUI();
   const lockH2 = document.querySelector('#lockScreen h2');
   if (lockH2) {
-    lockH2.innerHTML = 'Workshop Pro <span style="font-size:11px;font-weight:700;color:#64748b;vertical-align:middle;">v20</span>';
+    lockH2.innerHTML = 'Workshop Pro <span style="font-size:11px;font-weight:700;color:#64748b;vertical-align:middle;">v21</span>';
   }
 }
 
@@ -4550,6 +4750,11 @@ window.addEventListener('scroll', () => {
 window.addEventListener('resize', () => {
   if (_v20AcState.anchor) v20PositionAc(_v20AcState.anchor);
 });
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', () => {
+    if (_v20AcState.anchor) v20PositionAc(_v20AcState.anchor);
+  });
+}
 
 (function boot() {
   initContactPickerUI();
