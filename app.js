@@ -406,6 +406,231 @@ function getSupplierBalances() {
   return Object.values(map).map(x => ({ ...x, bal: Math.max(0, x.bills - x.paid) })).sort((a, b) => b.bal - a.bal);
 }
 
+function normPartyKey(name) {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function getPartyLedgers() {
+  const byId = {};
+  const nameToId = {};
+  const ledgers = [];
+
+  function registerLedger(obj) {
+    ledgers.push(obj);
+    if (obj.id) byId[obj.id] = obj;
+    const nk = normPartyKey(obj.name);
+    if (nk && !nameToId[nk]) nameToId[nk] = obj;
+    return obj;
+  }
+
+  (DB.customers || []).forEach(c => {
+    registerLedger({
+      key: c.id,
+      id: c.id,
+      name: c.name || 'Unnamed',
+      phone: c.phone || '',
+      address: c.address || '',
+      dob: c.dob || '',
+      billed: 0,
+      linkedPaid: 0,
+      uchakPaid: 0,
+      totalPaid: 0,
+      netBal: 0,
+      billCount: 0,
+      lastJobId: '',
+      cars: (DB.vehicles || []).filter(v => v.customerId === c.id),
+      entries: []
+    });
+  });
+
+  function resolveLedger(custId, partyName, phone) {
+    if (custId && byId[custId]) return byId[custId];
+    const nk = normPartyKey(partyName);
+    if (nk && nameToId[nk]) return nameToId[nk];
+    const cleanName = String(partyName || 'Walk-in Customer').trim() || 'Walk-in Customer';
+    const vKey = 'NAME_' + (nk || 'walkin');
+    if (byId[vKey]) return byId[vKey];
+    return registerLedger({
+      key: vKey,
+      id: '',
+      name: cleanName,
+      phone: phone || '',
+      address: '',
+      dob: '',
+      billed: 0,
+      linkedPaid: 0,
+      uchakPaid: 0,
+      totalPaid: 0,
+      netBal: 0,
+      billCount: 0,
+      lastJobId: '',
+      cars: [],
+      entries: []
+    });
+  }
+
+  const validJobMap = {};
+  (DB.jobs || []).forEach(j => { validJobMap[j.id] = j; });
+
+  // 1. Add all non-estimate bills/sales
+  (DB.jobs || []).forEach(j => {
+    if (j.docType === 'EST' || j.status === 'ESTIMATE') return;
+    const amt = Number(j.grandTotal) || 0;
+    const led = resolveLedger(j.customerId, j.customerName, j.customerPhone);
+    if (!led.phone && j.customerPhone) led.phone = j.customerPhone;
+    if (amt > 0) {
+      led.billed += amt;
+      led.billCount++;
+      led.lastJobId = j.id;
+      led.entries.push({
+        date: j.date || '',
+        type: 'BILL',
+        ref: j.jobNo || '',
+        detail: (j.docType === 'SALE' ? 'Counter Sale' : 'Service Bill') + (j.carNo ? ' (' + j.carNo + ')' : ''),
+        debit: amt,
+        credit: 0
+      });
+    }
+  });
+
+  // 2. Add all IN payments (both bill-linked and Uchak / Advance / Kept-from-deleted-bill)
+  (DB.payments || []).forEach(p => {
+    if (p.type !== 'IN') return;
+    const amt = Number(p.amount) || 0;
+    if (amt <= 0) return;
+    const linkedJob = (p.refId && validJobMap[p.refId]) ? validJobMap[p.refId] : null;
+    if (linkedJob) {
+      const led = resolveLedger(linkedJob.customerId, linkedJob.customerName || p.partyName, linkedJob.customerPhone);
+      led.linkedPaid += amt;
+      led.entries.push({
+        date: p.date || '',
+        type: 'PAY_BILL',
+        ref: p.mode || 'Cash',
+        detail: 'Payment (' + (linkedJob.jobNo || 'Bill') + ')' + (p.note ? ' — ' + p.note : ''),
+        debit: 0,
+        credit: amt
+      });
+    } else {
+      const led = resolveLedger('', p.partyName, '');
+      led.uchakPaid += amt;
+      led.entries.push({
+        date: p.date || '',
+        type: 'PAY_UCHAK',
+        ref: p.mode || 'Cash',
+        detail: 'Uchak / Advance' + (p.note ? ' — ' + p.note : ''),
+        debit: 0,
+        credit: amt
+      });
+    }
+  });
+
+  ledgers.forEach(led => {
+    led.billed = Math.round(led.billed * 100) / 100;
+    led.linkedPaid = Math.round(led.linkedPaid * 100) / 100;
+    led.uchakPaid = Math.round(led.uchakPaid * 100) / 100;
+    led.totalPaid = Math.round((led.linkedPaid + led.uchakPaid) * 100) / 100;
+    led.netBal = Math.round((led.billed - led.totalPaid) * 100) / 100;
+    led.entries.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+  });
+
+  return ledgers;
+}
+
+function waPartyBalance(key) {
+  const led = getPartyLedgers().find(x => x.key === key);
+  if (!led) return;
+  const s = DB.settings || {};
+  let ph = String(led.phone || '').replace(/\D/g, '');
+  if (ph.length === 10) ph = '91' + ph;
+  const lines = ['*' + (s.companyName || 'Auto Workshop') + '*'];
+  lines.push(`Hello ${led.name},`);
+  if (led.netBal > 0) {
+    lines.push(`Your current account summary:`);
+    lines.push(`Total Billed: ${fmt(led.billed)}`);
+    lines.push(`Total Paid: ${fmt(led.totalPaid)}`);
+    lines.push(`*Net Pending Balance: ${fmt(led.netBal)}*`);
+    if (s.upiId) lines.push('UPI ID: ' + s.upiId);
+  } else if (led.netBal < 0) {
+    lines.push(`You currently have an Advance / Jama credit of *${fmt(Math.abs(led.netBal))}* in your account.`);
+  } else {
+    lines.push('Your account balance is ₹0 (Settled). Thank you!');
+  }
+  window.open('https://wa.me/' + ph + '?text=' + encodeURIComponent(lines.join('\n')), '_blank');
+}
+
+function openPartyLedger(key) {
+  const led = getPartyLedgers().find(x => x.key === key);
+  if (!led) return;
+  const s = DB.settings || {};
+  const col = s.accentColor || '#1e40af';
+  let running = 0;
+  const rowsHtml = led.entries.length ? led.entries.map((e, idx) => {
+    running = Math.round((running + e.debit - e.credit) * 100) / 100;
+    const runTxt = running > 0 ? (fmt(running) + ' Due') : (running < 0 ? (fmt(Math.abs(running)) + ' Jama') : '₹0');
+    const runCol = running > 0 ? '#b91c1c' : '#15803d';
+    return `<tr>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;">${idx + 1}</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;white-space:nowrap;">${esc(fmtDateIN(e.date))}</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;"><b>${esc(e.ref)}</b></td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;">${esc(e.detail)}</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;text-align:right;color:#0f172a;">${e.debit ? fmt(e.debit) : '-'}</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;text-align:right;color:#15803d;font-weight:700;">${e.credit ? fmt(e.credit) : '-'}</td>
+      <td style="padding:6px 7px;border-bottom:1px solid #e5e7eb;text-align:right;color:${runCol};font-weight:700;white-space:nowrap;">${runTxt}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="7" style="padding:12px;text-align:center;color:#64748b;">No transactions recorded yet.</td></tr>';
+
+  const statusLbl = led.netBal > 0 ? `Net Receivable (Due): ${fmt(led.netBal)}` : (led.netBal < 0 ? `Advance / Jama Credit: ${fmt(Math.abs(led.netBal))}` : 'Account Settled (₹0)');
+  const statusBg = led.netBal > 0 ? '#fee2e2' : '#dcfce7';
+  const statusCol = led.netBal > 0 ? '#991b1b' : '#166534';
+  const thS = `background:${col};color:#fff;padding:6.5px 7px;text-align:left;font-weight:700;`;
+  const thR = `background:${col};color:#fff;padding:6.5px 7px;text-align:right;font-weight:700;white-space:nowrap;`;
+
+  const html = `<div class="inv-root" style="font-size:12.5px;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1.5px solid #cbd5e1;padding-bottom:10px;margin-bottom:12px;">
+      <div>
+        <div style="font-size:19px;font-weight:800;color:#000;">${esc(s.companyName || 'Auto Workshop')}</div>
+        <div style="font-size:11px;color:#475569;">${esc(s.address || '')}${s.phone ? ' | Phone: ' + esc(s.phone) : ''}</div>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-size:15px;font-weight:800;color:${col};">PARTY KHATA STATEMENT</div>
+        <div style="font-size:11px;color:#475569;">Date: ${esc(fmtDateIN(todayStr()))}</div>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
+      <div>
+        <div style="font-size:14.5px;font-weight:800;">${esc(led.name)}</div>
+        <div style="font-size:11.5px;color:#475569;">${led.phone ? 'Phone: ' + esc(led.phone) : ''}${led.cars.length ? ' | Vehicles: ' + led.cars.map(v => esc(v.carNo)).join(', ') : ''}</div>
+      </div>
+      <div style="background:${statusBg};color:${statusCol};padding:6px 12px;border-radius:8px;font-weight:800;font-size:13px;">${statusLbl}</div>
+    </div>
+
+    <table style="width:100%;border-collapse:collapse;margin-bottom:14px;">
+      <thead><tr>
+        <th style="${thS}width:28px;">#</th>
+        <th style="${thS}width:84px;">Date</th>
+        <th style="${thS}width:76px;">Ref/Mode</th>
+        <th style="${thS}">Particulars</th>
+        <th style="${thR}width:86px;">Billed</th>
+        <th style="${thR}width:86px;">Paid</th>
+        <th style="${thR}width:104px;">Balance</th>
+      </tr></thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+
+    <div class="inv-keep-together" style="display:flex;justify-content:flex-end;">
+      <table style="width:270px;border-collapse:collapse;font-size:12.5px;">
+        <tr><td style="padding:5px 8px;">Total Billed</td><td style="padding:5px 8px;text-align:right;font-weight:700;">${fmt(led.billed)}</td></tr>
+        <tr><td style="padding:5px 8px;">Bill Payments</td><td style="padding:5px 8px;text-align:right;color:#15803d;">${fmt(led.linkedPaid)}</td></tr>
+        ${led.uchakPaid > 0 ? `<tr><td style="padding:5px 8px;">Uchak / Advance Paid</td><td style="padding:5px 8px;text-align:right;color:#15803d;font-weight:700;">${fmt(led.uchakPaid)}</td></tr>` : ''}
+        <tr><td style="padding:6px 8px;background:${statusBg};color:${statusCol};font-weight:800;">${led.netBal < 0 ? 'Advance / Jama' : 'Net Balance Due'}</td><td style="padding:6px 8px;background:${statusBg};color:${statusCol};font-weight:800;text-align:right;">${fmt(Math.abs(led.netBal))}</td></tr>
+      </table>
+    </div>
+  </div>`;
+
+  openPreviewModal(html, 'Khata: ' + led.name, { jobNo: 'Khata_' + led.name, carNo: '', custPhone: led.phone, custName: led.name });
+}
+
 function renderHome() {
   const t = todayStr();
   const todayIn = DB.payments.filter(p => p.type === 'IN' && p.date === t);
@@ -415,8 +640,13 @@ function renderHome() {
   const netCash = tCashIn - tCashOut;
   const tUpi = todayIn.filter(p => p.mode !== 'Cash').reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const todaySale = DB.jobs.filter(j => j.docType !== 'EST' && j.status !== 'ESTIMATE' && j.date === t).reduce((s, j) => s + (Number(j.grandTotal) || 0), 0);
-  const recList = DB.jobs.filter(j => j.docType !== 'EST' && j.status !== 'ESTIMATE' && (Number(j.balance) || 0) > 0);
-  const totRec = recList.reduce((s, j) => s + (Number(j.balance) || 0), 0);
+
+  const ledgers = getPartyLedgers();
+  const dueParties = ledgers.filter(x => x.netBal > 0).sort((a, b) => b.netBal - a.netBal);
+  const jamaParties = ledgers.filter(x => x.netBal < 0).sort((a, b) => a.netBal - b.netBal);
+  const totRec = dueParties.reduce((s, x) => s + x.netBal, 0);
+  const totJama = jamaParties.reduce((s, x) => s + Math.abs(x.netBal), 0);
+
   const supList = getSupplierBalances().filter(s => s.bal > 0);
   const totPay = supList.reduce((s, x) => s + x.bal, 0);
 
@@ -424,7 +654,7 @@ function renderHome() {
     <div class="stat"><div class="stat-l">Today's Sales</div><div class="stat-v" style="color:var(--pri)">${fmt(todaySale)}</div></div>
     <div class="stat"><div class="stat-l">Day Cash (Net)</div><div class="stat-v" style="color:${netCash >= 0 ? 'var(--ok)' : 'var(--err)'}">${fmt(netCash)}</div><div class="mut">In ${fmt(tCashIn)} • Out ${fmt(tCashOut)}</div></div>
     <div class="stat"><div class="stat-l">Today's UPI / Bank</div><div class="stat-v" style="color:#0369a1">${fmt(tUpi)}</div></div>
-    <div class="stat"><div class="stat-l">Receivables</div><div class="stat-v" style="color:var(--err)">${fmt(totRec)}</div></div>
+    <div class="stat"><div class="stat-l">Receivables</div><div class="stat-v" style="color:var(--err)">${fmt(totRec)}</div>${totJama > 0 ? `<div class="mut" style="color:var(--ok);font-weight:700;">Advance / Jama: ${fmt(totJama)}</div>` : ''}</div>
     <div class="stat"><div class="stat-l">Payables</div><div class="stat-v" style="color:var(--warn)">${fmt(totPay)}</div></div>
   `;
 
@@ -435,13 +665,16 @@ function renderHome() {
 
   renderBoard();
 
-  document.getElementById('homeReceivables').innerHTML = recList.length ? recList.slice(0, 6).map(j => `
+  document.getElementById('homeReceivables').innerHTML = dueParties.length ? dueParties.slice(0, 6).map(x => `
     <div class="row" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid #f1f5f9;">
-      <div><b>${esc(j.customerName)}</b> <span class="mut">${esc(j.carNo)} (${esc(j.jobNo)})</span></div>
+      <div>
+        <b>${esc(x.name)}</b> <span class="mut">${esc(x.phone || '')}${x.uchakPaid > 0 ? ' • Uchak: ' + fmt(x.uchakPaid) : ''}</span>
+      </div>
       <div class="row">
-        <b style="color:var(--err)">${fmt(j.balance)}</b>
-        <button class="btn btn-ok btn-sm" onclick="openPayModal('IN','${j.id}')">Collect</button>
-        <button class="btn btn-out btn-sm" onclick="waReminder('${j.id}','BAL')">WA</button>
+        <b style="color:var(--err)">${fmt(x.netBal)}</b>
+        <button class="btn btn-ok btn-sm" onclick="openPayModal('IN','','${esc(x.name)}')">Collect</button>
+        <button class="btn btn-out btn-sm" onclick="openPartyLedger('${esc(x.key)}')">Khata</button>
+        ${x.phone ? `<button class="btn btn-out btn-sm" onclick="waPartyBalance('${esc(x.key)}')">WA</button>` : ''}
       </div>
     </div>`).join('') : '<div class="mut">No pending customer receivables.</div>';
 
@@ -907,11 +1140,37 @@ function quickDeliver(id) {
 }
 
 function removeJob(id) {
-  if (!confirm('Delete this Job Card / Invoice?')) return;
+  const j = DB.jobs.find(x => x.id === id);
+  if (!j) return;
+  if (!confirm('Delete ' + (j.jobNo || 'this record') + ' (' + (j.customerName || 'Walk-in') + ')?')) return;
+
+  const linkedPays = DB.payments.filter(p => p.type === 'IN' && p.refId === id);
+  const paidSum = linkedPays.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+
+  let deleteLinkedPays = false;
+  if (linkedPays.length > 0 && paidSum > 0) {
+    deleteLinkedPays = confirm(
+      fmt(paidSum) + ' is attached to this bill.\n\n' +
+      'Press OK -> ALSO DELETE this ' + fmt(paidSum) + ' payment (removes from Cash in Hand — use for wrong/test bills).\n\n' +
+      'Press Cancel -> KEEP ' + fmt(paidSum) + ' as Advance / Jama in ' + (j.customerName || 'party') + "'s Khata (Cash stays in hand)."
+    );
+  }
+
   DB.jobs = DB.jobs.filter(x => x.id !== id);
-  renderAll();
   enqueue('deleteJob', [id]);
-  toast('Record deleted.');
+
+  if (deleteLinkedPays) {
+    const payIds = new Set(linkedPays.map(p => p.id));
+    DB.payments = DB.payments.filter(p => !payIds.has(p.id));
+    linkedPays.forEach(p => enqueue('deletePayment', [p.id]));
+    toast('Bill and attached payment (' + fmt(paidSum) + ') deleted.');
+  } else if (linkedPays.length > 0) {
+    linkedPays.forEach(p => { p.refId = ''; });
+    toast('Bill deleted. ' + fmt(paidSum) + ' kept as Advance / Jama in Party Khata.');
+  } else {
+    toast('Record deleted.');
+  }
+  renderAll();
 }
 
 // ==================== BILLING MODAL (CLEAN CARD LINES + AUTO-ADD MASTERS) ====================
@@ -1426,27 +1685,41 @@ function renderKhataAll() {
 
 function renderParties() {
   const q = (document.getElementById('partySearch').value || '').trim().toLowerCase();
-  const list = DB.customers.filter(c => {
+  const list = getPartyLedgers().filter(led => {
+    if (!led.id && led.billed === 0 && led.totalPaid === 0) return false;
     if (!q) return true;
-    const cars = DB.vehicles.filter(v => v.customerId === c.id).map(v => v.carNo + ' ' + v.model).join(' ');
-    return (c.name + ' ' + c.phone + ' ' + (c.address || '') + ' ' + cars).toLowerCase().indexOf(q) >= 0;
-  });
+    const carsTxt = led.cars.map(v => v.carNo + ' ' + v.model).join(' ');
+    return (led.name + ' ' + led.phone + ' ' + (led.address || '') + ' ' + carsTxt).toLowerCase().indexOf(q) >= 0;
+  }).sort((a, b) => Math.abs(b.netBal) - Math.abs(a.netBal) || b.billed - a.billed);
+
   const box = document.getElementById('partiesTbl');
   if (!list.length) { box.innerHTML = '<div class="mut">No customers found.</div>'; return; }
+
   box.innerHTML = `<table>
-    <tr><th>Customer</th><th>Address / DOB</th><th>Vehicles</th><th>Total Sale</th><th>Balance</th><th>Action</th></tr>
-    ${list.map(c => {
-      const cars = DB.vehicles.filter(v => v.customerId === c.id);
-      const cJobs = DB.jobs.filter(j => j.customerId === c.id && j.docType !== 'EST' && j.status !== 'ESTIMATE');
-      const tot = cJobs.reduce((s, j) => s + (Number(j.grandTotal) || 0), 0);
-      const bal = cJobs.reduce((s, j) => s + (Number(j.balance) || 0), 0);
+    <tr><th>Customer</th><th>Vehicles</th><th>Billed</th><th>Paid</th><th>Net Khata</th><th>Actions</th></tr>
+    ${list.map(x => {
+      const balHtml = x.netBal > 0
+        ? `<span class="badge b-err" style="font-size:12px;">Due: ${fmt(x.netBal)}</span>`
+        : (x.netBal < 0
+          ? `<span class="badge b-ok" style="font-size:12px;">Jama: ${fmt(Math.abs(x.netBal))}</span>`
+          : `<span class="badge b-ok">₹0</span>`);
       return `<tr>
-        <td><b>${esc(c.name)}</b><br><span class="mut">${esc(c.phone || '-')}</span></td>
-        <td>${esc(c.address || '-')}${c.dob ? '<br><span class="mut">DOB: ' + fmtDateIN(c.dob) + '</span>' : ''}</td>
-        <td>${cars.length ? cars.map(v => `<span class="chip" onclick="openVehModal('${esc(v.carNo)}')">${esc(v.carNo)} (${esc(v.model)})</span>`).join('') : '<span class="mut">-</span>'}</td>
-        <td><b>${fmt(tot)}</b> <span class="mut">(${cJobs.length})</span></td>
-        <td style="color:${bal > 0 ? 'var(--err)' : 'var(--ok)'}"><b>${fmt(bal)}</b></td>
-        <td><button class="btn btn-pri btn-sm" onclick="openPartyModal('${c.id}')">Edit</button></td>
+        <td>
+          <b>${esc(x.name)}</b><br>
+          <span class="mut">${esc(x.phone || '-')}${x.address ? ' • ' + esc(x.address) : ''}</span>
+        </td>
+        <td>${x.cars.length ? x.cars.map(v => `<span class="chip" onclick="openVehModal('${esc(v.carNo)}')">${esc(v.carNo)} (${esc(v.model)})</span>`).join('') : '<span class="mut">-</span>'}</td>
+        <td><b>${fmt(x.billed)}</b> <span class="mut">(${x.billCount})</span></td>
+        <td>
+          <b style="color:var(--ok)">${fmt(x.totalPaid)}</b>
+          ${x.uchakPaid > 0 ? `<br><span class="mut" style="color:var(--pri);font-weight:700;">Uchak: ${fmt(x.uchakPaid)}</span>` : ''}
+        </td>
+        <td>${balHtml}</td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-ok btn-sm" onclick="openPayModal('IN','','${esc(x.name)}')">+ Pay</button>
+          <button class="btn btn-out btn-sm" onclick="openPartyLedger('${esc(x.key)}')">Ledger</button>
+          ${x.id ? `<button class="btn btn-pri btn-sm" onclick="openPartyModal('${esc(x.id)}')">Edit</button>` : ''}
+        </td>
       </tr>`;
     }).join('')}
   </table>`;
@@ -1510,11 +1783,41 @@ function submitVehEdit() {
 }
 
 function renderDues() {
-  const recs = DB.jobs.filter(j => j.docType !== 'EST' && j.status !== 'ESTIMATE' && j.balance > 0);
-  document.getElementById('khataCustTbl').innerHTML = recs.length ? `<table>
-    <tr><th>Customer</th><th>Vehicle / Bill</th><th>Balance</th><th></th></tr>
-    ${recs.map(j => `<tr><td><b>${esc(j.customerName)}</b><br><span class="mut">${esc(j.customerPhone)}</span></td><td>${esc(j.carNo)} (${esc(j.jobNo)})</td><td style="color:var(--err)"><b>${fmt(j.balance)}</b></td><td><button class="btn btn-ok btn-sm" onclick="openPayModal('IN','${j.id}')">Collect</button></td></tr>`).join('')}
-  </table>` : '<div class="mut">No pending receivables.</div>';
+  const ledgers = getPartyLedgers();
+  const dueParties = ledgers.filter(x => x.netBal > 0).sort((a, b) => b.netBal - a.netBal);
+  const jamaParties = ledgers.filter(x => x.netBal < 0).sort((a, b) => a.netBal - b.netBal);
+
+  let custHtml = dueParties.length ? `<table>
+    <tr><th>Customer</th><th>Billed</th><th>Paid</th><th>Net Due</th><th></th></tr>
+    ${dueParties.map(x => `<tr>
+      <td><b>${esc(x.name)}</b><br><span class="mut">${esc(x.phone || '-')}${x.uchakPaid > 0 ? ' • Uchak: ' + fmt(x.uchakPaid) : ''}</span></td>
+      <td>${fmt(x.billed)}</td>
+      <td style="color:var(--ok)">${fmt(x.totalPaid)}</td>
+      <td style="color:var(--err)"><b>${fmt(x.netBal)}</b></td>
+      <td style="white-space:nowrap;">
+        <button class="btn btn-ok btn-sm" onclick="openPayModal('IN','','${esc(x.name)}')">Collect</button>
+        <button class="btn btn-out btn-sm" onclick="openPartyLedger('${esc(x.key)}')">Ledger</button>
+        ${x.phone ? `<button class="btn btn-out btn-sm" onclick="waPartyBalance('${esc(x.key)}')">WA</button>` : ''}
+      </td>
+    </tr>`).join('')}
+  </table>` : '<div class="mut">No pending customer receivables.</div>';
+
+  if (jamaParties.length) {
+    custHtml += `<div style="margin-top:14px;padding-top:10px;border-top:1.5px dashed #cbd5e1;">
+      <div style="font-weight:800;font-size:13px;color:var(--ok);margin-bottom:6px;">Customer Advance / Jama Credit (${jamaParties.length})</div>
+      <table>
+        <tr><th>Customer</th><th>Billed</th><th>Total Paid</th><th>Jama / Adv</th><th></th></tr>
+        ${jamaParties.map(x => `<tr>
+          <td><b>${esc(x.name)}</b><br><span class="mut">${esc(x.phone || '-')}</span></td>
+          <td>${fmt(x.billed)}</td>
+          <td style="color:var(--ok)">${fmt(x.totalPaid)}</td>
+          <td><span class="badge b-ok" style="font-size:12px;">+${fmt(Math.abs(x.netBal))}</span></td>
+          <td><button class="btn btn-out btn-sm" onclick="openPartyLedger('${esc(x.key)}')">Ledger</button></td>
+        </tr>`).join('')}
+      </table>
+    </div>`;
+  }
+  document.getElementById('khataCustTbl').innerHTML = custHtml;
 
   const sups = getSupplierBalances();
   document.getElementById('khataSupTbl').innerHTML = sups.length ? `<table>
@@ -1535,9 +1838,12 @@ function buildAllTransactions() {
     const kind = j.docType === 'SALE' ? 'SALE' : 'BILL';
     list.push({ date: j.date, kind, label: kind === 'SALE' ? 'Counter Sale' : 'Service Bill', refNo: j.jobNo, party: j.customerName, sub: j.carNo || j.model, amount: Number(j.grandTotal) || 0, id: j.id, src: 'JOB' });
   });
+  const validJobIds = new Set(DB.jobs.map(j => j.id));
   DB.payments.forEach(p => {
     const kind = p.type === 'IN' ? 'IN' : 'OUT';
-    list.push({ date: p.date, kind, label: p.type === 'IN' ? 'Payment In' : ('Out (' + p.refType + ')'), refNo: p.mode, party: p.partyName, sub: p.note, amount: Number(p.amount) || 0, id: p.id, src: 'PAY' });
+    const isUchak = p.type === 'IN' && (!p.refId || !validJobIds.has(p.refId));
+    const lbl = p.type === 'IN' ? (isUchak ? 'Payment In (Uchak)' : 'Payment In') : ('Out (' + p.refType + ')');
+    list.push({ date: p.date, kind, label: lbl, refNo: p.mode, party: p.partyName, sub: p.note, amount: Number(p.amount) || 0, id: p.id, src: 'PAY' });
   });
   DB.supplierTx.filter(s => s.txType === 'BILL').forEach(s => {
     list.push({ date: s.date, kind: 'SUP', label: 'Supplier Bill', refNo: 'Credit', party: s.supplierName, sub: s.note, amount: Number(s.amount) || 0, id: s.id, src: 'SUP' });
@@ -1603,21 +1909,46 @@ function delSupTx(id) {
 }
 
 // ==================== PAYMENTS & SUPPLIER BILLS ====================
-function openPayModal(type, jobId, supName) {
+function ensurePartyDatalist(type) {
+  let dl = document.getElementById('payPartyAutoList');
+  if (!dl) {
+    dl = document.createElement('datalist');
+    dl.id = 'payPartyAutoList';
+    document.body.appendChild(dl);
+  }
+  const names = type === 'IN'
+    ? [...new Set([...DB.customers.map(c => c.name), ...DB.jobs.map(j => j.customerName)].filter(Boolean))]
+    : [...new Set(DB.supplierTx.map(t => t.supplierName).filter(Boolean))];
+  dl.innerHTML = names.sort().map(n => `<option value="${esc(n)}">`).join('');
+  const inp = document.getElementById('pmParty');
+  if (inp) inp.setAttribute('list', 'payPartyAutoList');
+}
+
+function openPayModal(type, jobId, partyName) {
   document.getElementById('pmType').value = type;
   document.getElementById('pmDate').value = todayStr();
-  document.getElementById('pmTitle').textContent = type === 'IN' ? 'Payment In (Customer)' : 'Payment Out / Expense';
+  document.getElementById('pmTitle').textContent = type === 'IN' ? 'Payment In (Bill or Uchak / Advance)' : 'Payment Out / Expense';
   document.getElementById('pmRefTypeWrap').classList.toggle('hidden', type === 'IN');
   document.getElementById('pmJobWrap').classList.toggle('hidden', type === 'OUT');
-  document.getElementById('pmParty').value = supName || '';
+  document.getElementById('pmPartyLbl').textContent = type === 'IN' ? 'Customer Name (Pick existing for Khata) *' : 'Supplier / Expense Name *';
+  document.getElementById('pmSupPhoneWrap').classList.add('hidden');
+  document.getElementById('pmParty').value = partyName || '';
   document.getElementById('pmAmt').value = '';
   document.getElementById('pmNote').value = '';
+  ensurePartyDatalist(type);
+
   if (type === 'IN') {
     const openJobs = DB.jobs.filter(j => j.docType !== 'EST' && (j.balance > 0 || j.status === 'WIP' || j.status === 'PENDING' || j.status === 'READY'));
-    document.getElementById('pmJobSel').innerHTML = '<option value="">-- Direct / Select Job Card --</option>' + openJobs.map(j =>
-      `<option value="${j.id}">${esc(j.jobNo)} | ${esc(j.carNo)} - ${esc(j.customerName)} (Due: ${fmt(j.balance)})</option>`
+    document.getElementById('pmJobSel').innerHTML = '<option value="">-- Uchak / Advance (On Party Account) --</option>' + openJobs.map(j =>
+      `<option value="${j.id}">${esc(j.jobNo)} | ${esc(j.carNo)} - ${esc(j.customerName)} (Bill Due: ${fmt(j.balance)})</option>`
     ).join('');
-    if (jobId) { document.getElementById('pmJobSel').value = jobId; onPayJobChange(); }
+    if (jobId) {
+      document.getElementById('pmJobSel').value = jobId;
+      onPayJobChange();
+    } else if (partyName) {
+      const led = getPartyLedgers().find(x => normPartyKey(x.name) === normPartyKey(partyName));
+      if (led && led.netBal > 0) document.getElementById('pmAmt').value = led.netBal;
+    }
   } else {
     document.getElementById('pmRefType').value = 'SUPPLIER';
     togglePayOutFields();
@@ -1645,14 +1976,23 @@ function submitPayment() {
   const refId = type === 'IN' ? document.getElementById('pmJobSel').value : '';
   const dt = document.getElementById('pmDate').value || todayStr();
   const mode = document.getElementById('pmMode').value;
-  const note = document.getElementById('pmNote').value.trim();
+  let note = document.getElementById('pmNote').value.trim();
+  if (type === 'IN' && !refId && !note) note = 'Uchak / On Account';
   const phone = document.getElementById('pmSupPhone').value.trim();
   const pid = 'PAY' + Date.now();
   const payload = { id: pid, date: dt, type, refType, refId, partyName: party, phone, mode, amount: amt, note };
   DB.payments.push(payload);
+
   if (type === 'IN' && refId) {
     const j = DB.jobs.find(x => x.id === refId);
     if (j) { j.paidTotal = (Number(j.paidTotal) || 0) + amt; j.balance = Math.max(0, Math.round((j.grandTotal - j.paidTotal) * 100) / 100); }
+  } else if (type === 'IN' && !refId && normPartyKey(party) !== 'walk-in customer') {
+    // Ensure customer exists in All Parties so Uchak/Advance immediately shows in Khata!
+    const exists = DB.customers.some(c => normPartyKey(c.name) === normPartyKey(party));
+    if (!exists) {
+      const cid = localUpsertCustomer({ name: party, phone: '' });
+      enqueue('saveCustomer', [{ id: cid, name: party, phone: '', address: '', dob: '' }]);
+    }
   }
   if (type === 'OUT' && refType === 'SUPPLIER') {
     DB.supplierTx.push({ id: 'STX_' + pid, date: dt, supplierName: party, phone, txType: 'PAY', amount: amt, mode, note });
@@ -1660,7 +2000,7 @@ function submitPayment() {
   closeModal('payModal');
   renderAll();
   enqueue('addPayment', [payload]);
-  toast('Payment saved.');
+  toast(type === 'IN' && !refId ? ('Uchak payment (' + fmt(amt) + ') added to ' + party + "'s Khata.") : 'Payment saved.');
 }
 
 function delPay(id) {
@@ -1779,20 +2119,39 @@ function renderReports() {
       </tr>`).join('')}
     </table></div></div>`;
   } else if (repTab === 'party') {
+    const validJobIds = new Set(DB.jobs.map(j => j.id));
     const pMap = {};
+    function getPM(custId, name, phone) {
+      const nk = normPartyKey(name || 'Walk-in');
+      if (!pMap[nk]) {
+        const cust = DB.customers.find(c => (custId && c.id === custId) || normPartyKey(c.name) === nk);
+        pMap[nk] = { key: cust ? cust.id : ('NAME_' + nk), id: cust ? cust.id : (custId || ''), name: cust ? cust.name : (name || 'Walk-in'), phone: (cust && cust.phone) || phone || '', bills: 0, total: 0, paid: 0, uchak: 0, cars: new Set() };
+      }
+      return pMap[nk];
+    }
     sales.forEach(j => {
-      const k = (j.customerName || 'Walk-in') + '|' + (j.customerPhone || '');
-      if (!pMap[k]) pMap[k] = { id: j.customerId, name: j.customerName, phone: j.customerPhone, bills: 0, total: 0, paid: 0, bal: 0, cars: new Set(), lastJobId: j.id };
-      pMap[k].bills++; pMap[k].total += j.grandTotal; pMap[k].paid += j.paidTotal; pMap[k].bal += j.balance;
-      if (j.carNo) pMap[k].cars.add(j.carNo);
+      const pm = getPM(j.customerId, j.customerName, j.customerPhone);
+      pm.bills++; pm.total += Number(j.grandTotal) || 0; pm.paid += Number(j.paidTotal) || 0;
+      if (j.carNo) pm.cars.add(j.carNo);
     });
-    const arr = Object.values(pMap).sort((a, b) => b.total - a.total);
+    pays.filter(p => p.type === 'IN' && (!p.refId || !validJobIds.has(p.refId))).forEach(p => {
+      const pm = getPM('', p.partyName, '');
+      const amt = Number(p.amount) || 0;
+      pm.paid += amt; pm.uchak += amt;
+    });
+    const arr = Object.values(pMap).map(x => ({ ...x, bal: Math.round((x.total - x.paid) * 100) / 100 })).sort((a, b) => b.total - a.total || b.paid - a.paid);
     box.innerHTML = `<div class="card"><div class="tbl-wrap"><table>
-      <tr><th>Customer</th><th>Vehicles</th><th>Bills</th><th>Total Sale</th><th>Paid</th><th>Balance</th><th>Actions</th></tr>
+      <tr><th>Customer</th><th>Vehicles</th><th>Bills</th><th>Total Sale</th><th>Paid</th><th>Net Balance</th><th>Actions</th></tr>
       ${arr.map(x => `<tr>
         <td><b>${esc(x.name)}</b><br><span class="mut">${esc(x.phone)}</span></td><td>${[...x.cars].join(', ') || '-'}</td><td>${x.bills}</td>
-        <td><b>${fmt(x.total)}</b></td><td style="color:var(--ok)">${fmt(x.paid)}</td><td style="color:var(--err)"><b>${fmt(x.bal)}</b></td>
-        <td>${x.id ? `<button class="btn btn-out btn-sm" onclick="openPartyModal('${x.id}')">Edit</button>` : ''} ${x.bal > 0 ? `<button class="btn btn-ok btn-sm" onclick="waReminder('${x.lastJobId}','BAL')">WA</button>` : ''}</td>
+        <td><b>${fmt(x.total)}</b></td>
+        <td style="color:var(--ok)"><b>${fmt(x.paid)}</b>${x.uchak > 0 ? `<br><span class="mut">Uchak: ${fmt(x.uchak)}</span>` : ''}</td>
+        <td>${x.bal > 0 ? `<b style="color:var(--err)">Due: ${fmt(x.bal)}</b>` : (x.bal < 0 ? `<b style="color:var(--ok)">Jama: ${fmt(Math.abs(x.bal))}</b>` : '<b style="color:var(--ok)">₹0</b>')}</td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-out btn-sm" onclick="openPartyLedger('${esc(x.key)}')">Ledger</button>
+          ${x.id ? `<button class="btn btn-out btn-sm" onclick="openPartyModal('${esc(x.id)}')">Edit</button>` : ''}
+          ${x.bal > 0 && x.phone ? `<button class="btn btn-ok btn-sm" onclick="waPartyBalance('${esc(x.key)}')">WA</button>` : ''}
+        </td>
       </tr>`).join('')}
     </table></div></div>`;
   } else if (repTab === 'mech') {
