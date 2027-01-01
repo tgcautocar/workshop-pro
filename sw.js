@@ -1,9 +1,13 @@
-const CACHE = 'workshop-pro-v12';
+const CACHE = 'workshop-pro-v13';
 const ASSETS = ['./', './index.html', './style.css', './app.js', './print.js', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', e => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).catch(() => {}));
+  e.waitUntil(
+    caches.open(CACHE).then(cache =>
+      Promise.all(ASSETS.map(u => fetch(u, { cache: 'no-cache' }).then(r => cache.put(u, r)).catch(() => {})))
+    )
+  );
 });
 
 self.addEventListener('activate', e => {
@@ -18,7 +22,7 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (url.origin !== self.location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: 'no-cache' })
       .then(res => {
         const clone = res.clone();
         caches.open(CACHE).then(c => c.put(e.request, clone));

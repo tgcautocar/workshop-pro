@@ -926,6 +926,7 @@ function openJobModal(mode, id) {
   document.getElementById('jFuel').value = 'Petrol';
   document.getElementById('lastKmHint').textContent = '';
   document.getElementById('custCarsBar').innerHTML = '';
+  initContactPickerUI();
   clearTelChips('job');
   document.querySelectorAll('.chk-item').forEach(c => { c.checked = false; });
   selectedFuel = '';
@@ -1196,6 +1197,7 @@ function openBillModal(id, forceDocType) {
   document.getElementById('bPayCash').value = '';
   document.getElementById('bPayUpi').value = '';
   billCustId = j ? (j.customerId || '') : '';
+  initContactPickerUI();
   clearTelChips('bill');
   billEarlierPaid = j ? (j.paidTotal || 0) : 0;
   billParts = j && j.parts ? JSON.parse(JSON.stringify(j.parts)) : [];
@@ -1740,6 +1742,7 @@ function openPartyModal(id) {
   document.getElementById('ptPhone').value = c ? c.phone : '';
   document.getElementById('ptAddr').value = c ? (c.address || '') : '';
   document.getElementById('ptDob').value = c ? (c.dob || '') : '';
+  initContactPickerUI();
   clearTelChips('party');
   openModal('partyModal');
 }
@@ -2581,7 +2584,8 @@ async function importLabourCSV() {
   }
 }
 
-// ==================== LIGHTWEIGHT MOBILE CONTACT PICKER ====================
+// ==================== LIGHTWEIGHT MOBILE CONTACT PICKER (v13) ====================
+const APP_VERSION = 'v13';
 const _contactTargets = {
   job:   { nameId: 'jCName', phoneId: 'jCPhone' },
   bill:  { nameId: 'bCName', phoneId: 'bCPhone' },
@@ -2589,7 +2593,7 @@ const _contactTargets = {
 };
 
 function canPickContacts() {
-  return typeof navigator !== 'undefined' && 'contacts' in navigator && typeof navigator.contacts.select === 'function';
+  return typeof navigator !== 'undefined' && !!navigator.contacts && typeof navigator.contacts.select === 'function';
 }
 
 function cleanPhoneNum(raw) {
@@ -2643,69 +2647,120 @@ function selectPickedTel(ctx, num) {
   }
 }
 
-async function pickPhoneContact(ctx) {
-  if (!canPickContacts()) return toast('Contact Picker works on Android Chrome / Mobile PWA.');
+function applyPickedContact(ctx, rawName, rawTels) {
   const cfg = _contactTargets[ctx];
   if (!cfg) return;
-  try {
-    const picked = await navigator.contacts.select(['name', 'tel'], { multiple: false });
-    if (!picked || !picked.length) return;
-    const contact = picked[0];
-    const rawName = (contact.name && contact.name[0]) ? String(contact.name[0]).trim() : '';
-    const tels = [...new Set((contact.tel || []).map(cleanPhoneNum).filter(Boolean))];
-    const primaryTel = tels[0] || '';
+  const tels = [...new Set((rawTels || []).map(cleanPhoneNum).filter(Boolean))];
+  const primaryTel = tels[0] || '';
 
-    const nameEl = document.getElementById(cfg.nameId);
-    const phoneEl = document.getElementById(cfg.phoneId);
-    document.querySelectorAll('.ac-list').forEach(x => x.classList.add('hidden'));
+  const nameEl = document.getElementById(cfg.nameId);
+  const phoneEl = document.getElementById(cfg.phoneId);
+  document.querySelectorAll('.ac-list').forEach(x => x.classList.add('hidden'));
 
-    // Check if primary phone matches an existing workshop customer
-    const existing = primaryTel ? DB.customers.find(c => cleanPhoneNum(c.phone) === primaryTel) : null;
+  const existing = primaryTel ? DB.customers.find(c => cleanPhoneNum(c.phone) === primaryTel) : null;
 
-    if (ctx === 'job') {
-      if (existing) {
-        pickCust(existing.id);
-        renderTelChips('job', tels, primaryTel);
-        toast(tels.length > 1 ? 'Existing customer loaded! Tap below if switching number.' : 'Existing customer & saved cars loaded.');
-        return;
-      }
-      document.getElementById('jCustId').value = '';
-      document.getElementById('custCarsBar').innerHTML = '';
-    } else if (ctx === 'bill') {
-      if (existing) {
-        pickBillCust(existing.id);
-        renderTelChips('bill', tels, primaryTel);
-        toast(tels.length > 1 ? 'Existing customer loaded! Tap below if switching number.' : 'Existing customer loaded.');
-        return;
-      }
-      billCustId = '';
+  if (ctx === 'job') {
+    if (existing) {
+      pickCust(existing.id);
+      renderTelChips('job', tels, primaryTel);
+      toast(tels.length > 1 ? 'Existing customer loaded! Tap below to switch number.' : 'Existing customer & saved cars loaded.');
+      return;
     }
-
-    if (nameEl) nameEl.value = rawName;
-    if (phoneEl) phoneEl.value = primaryTel;
-    renderTelChips(ctx, tels, primaryTel);
-
-    if (nameEl) {
-      nameEl.focus();
-      try { nameEl.setSelectionRange(nameEl.value.length, nameEl.value.length); } catch (e) {}
+    document.getElementById('jCustId').value = '';
+    document.getElementById('custCarsBar').innerHTML = '';
+  } else if (ctx === 'bill') {
+    if (existing) {
+      pickBillCust(existing.id);
+      renderTelChips('bill', tels, primaryTel);
+      toast(tels.length > 1 ? 'Existing customer loaded! Tap below to switch number.' : 'Existing customer loaded.');
+      return;
     }
-    toast(tels.length > 1
-      ? ('Contact added (' + tels.length + ' numbers) — select number & edit name if needed.')
-      : 'Contact added! You can edit the name if needed.');
-  } catch (err) {
-    if (err && (err.name === 'AbortError' || err.name === 'NotAllowedError')) return;
-    toast('Could not read contact.');
+    billCustId = '';
+  }
+
+  if (nameEl) nameEl.value = rawName || '';
+  if (phoneEl) phoneEl.value = primaryTel;
+  renderTelChips(ctx, tels, primaryTel);
+
+  if (nameEl) {
+    nameEl.focus();
+    try { nameEl.setSelectionRange(nameEl.value.length, nameEl.value.length); } catch (e) {}
+  }
+  toast(tels.length > 1
+    ? ('Contact added (' + tels.length + ' numbers) — select number & edit name if needed.')
+    : 'Contact added! Edit name if needed.');
+}
+
+function parseVCardText(txt) {
+  const lines = String(txt || '').replace(/\r\n[ \t]/g, '').split(/\r?\n/);
+  let name = '';
+  const tels = [];
+  for (const line of lines) {
+    if (/^FN[:;]/i.test(line)) {
+      const idx = line.indexOf(':');
+      if (idx >= 0) name = line.slice(idx + 1).trim();
+    } else if (/^TEL[:;]/i.test(line)) {
+      const idx = line.indexOf(':');
+      if (idx >= 0) tels.push(line.slice(idx + 1).trim());
+    }
+  }
+  return { name, tels };
+}
+
+function pickVcfFallback(ctx) {
+  let inp = document.getElementById('_vcfPickInput');
+  if (!inp) {
+    inp = document.createElement('input');
+    inp.id = '_vcfPickInput';
+    inp.type = 'file';
+    inp.accept = '.vcf,text/vcard';
+    inp.className = 'hidden';
+    document.body.appendChild(inp);
+  }
+  inp.value = '';
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    const { name, tels } = parseVCardText(await f.text());
+    if (!name && !tels.length) return toast('No valid contact found in file.');
+    applyPickedContact(ctx, name, tels);
+  };
+  inp.click();
+}
+
+async function pickPhoneContact(ctx) {
+  if (canPickContacts()) {
+    try {
+      const picked = await navigator.contacts.select(['name', 'tel'], { multiple: false });
+      if (!picked || !picked.length) return;
+      const c = picked[0];
+      const rawName = (c.name && c.name[0]) ? String(c.name[0]).trim() : '';
+      applyPickedContact(ctx, rawName, c.tel || []);
+      return;
+    } catch (err) {
+      if (err && (err.name === 'AbortError' || err.name === 'NotAllowedError')) return;
+      toast('Contact picker error: ' + (err && err.message ? err.message : err));
+      return;
+    }
+  }
+  // Browser does not support direct Phonebook API (e.g. PC Chrome / iPhone / Non-Chrome Android browser)
+  const isMob = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  if (confirm(
+    (isMob
+      ? 'Direct 1-tap Phonebook Picker works only in Google Chrome (Android) or Chrome-installed PWA.\n\n'
+      : 'Direct Phonebook Picker works on Android Chrome mobile.\n\n') +
+    'Press OK to pick a saved .vcf Contact file, or Cancel to close.'
+  )) {
+    pickVcfFallback(ctx);
   }
 }
 
 function initContactPickerUI() {
-  const supported = canPickContacts();
   Object.keys(_contactTargets).forEach(ctx => {
     const cfg = _contactTargets[ctx];
     const nameEl = document.getElementById(cfg.nameId);
     const phoneEl = document.getElementById(cfg.phoneId);
 
-    // Mount multi-number chip container below phone input
     if (phoneEl && !document.getElementById('cTelChips_' + ctx)) {
       const bar = document.createElement('div');
       bar.id = 'cTelChips_' + ctx;
@@ -2714,8 +2769,7 @@ function initContactPickerUI() {
       phoneEl.parentElement.appendChild(bar);
     }
 
-    // Mount "+ Contact" button ONLY on supported Android Chrome / PWA (zero PC clutter)
-    if (supported && nameEl && !document.getElementById('btnPickC_' + ctx)) {
+    if (nameEl && !document.getElementById('btnPickC_' + ctx)) {
       const parent = nameEl.parentElement;
       const lbl = parent.querySelector('label.lbl');
       if (lbl) {
@@ -2729,13 +2783,21 @@ function initContactPickerUI() {
         btn.id = 'btnPickC_' + ctx;
         btn.type = 'button';
         btn.className = 'btn btn-pri btn-sm';
-        btn.style.cssText = 'padding:2px 8px;font-size:11px;line-height:1.3;border-radius:6px;';
+        btn.style.cssText = 'padding:2px 8px;font-size:11px;line-height:1.3;border-radius:6px;white-space:nowrap;';
         btn.textContent = '+ Contact';
+        btn.title = canPickContacts() ? 'Pick from Phone Contacts' : 'Phone Contacts (Android Chrome) / .vcf';
         btn.onclick = () => pickPhoneContact(ctx);
         hdr.appendChild(btn);
       }
     }
   });
+
+  // Show tiny version stamp on lock screen so user can instantly confirm update loaded
+  const lockH2 = document.querySelector('#lockScreen h2');
+  if (lockH2 && !lockH2.dataset.verStamped) {
+    lockH2.dataset.verStamped = '1';
+    lockH2.innerHTML = 'Workshop Pro <span style="font-size:11px;font-weight:700;color:#64748b;vertical-align:middle;">' + APP_VERSION + '</span>';
+  }
 }
 
 // ==================== BOOT ====================
