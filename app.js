@@ -1,0 +1,2087 @@
+// =========================================================================
+// WORKSHOP PRO v7 — CORE ENGINE, 2-WAY SYNC & CLEAN ENGLISH UI (app.js)
+// =========================================================================
+
+const API_URL_KEY = 'wp7_api_url';
+const DB_CACHE_KEY = 'wp7_db_cache';
+const QUEUE_KEY = 'wp7_sync_queue';
+const PIN_HASH_KEY = 'wp7_pin_hash';
+
+let PIN = '';
+let DB = { settings:{}, mechanics:[], customers:[], vehicles:[], parts:[], labour:[], jobs:[], payments:[], supplierTx:[] };
+let activeTab = 'home';
+let boardFilter = 'WIP';
+let repTab = 'analysis';
+let khataSub = 'parties';
+let billParts = [];
+let billLabour = [];
+let billEarlierPaid = 0;
+let billCustId = '';
+let selectedFuel = '';
+
+let syncQueue = [];
+let isSyncing = false;
+let syncTimer = null;
+let deferredPWA = null;
+
+const SEG_RULES = {
+  LUX: ['bmw','mercedes','benz','audi','volvo','jaguar','land rover','range rover','porsche','lexus','mini','byd','vellfire','defender','camry'],
+  D: ['innova','crysta','hycross','fortuner','xuv700','xuv 700','xuv500','harrier','safari','hector','alcazar','compass','meridian','tucson','tiguan','kodiaq','octavia','superb','civic','corolla','hexa','endeavour','gloster','carnival','hilux','marazzo','alturas'],
+  C: ['city','verna','ciaz','slavia','virtus','rapid','vento','creta','seltos','grand vitara','hyryder','elevate','kushaq','taigun','astor','curvv','ertiga','xl6','carens','triber','rumion','scorpio','thar','bolero','s-cross','scross','duster','kicks','wr-v','br-v','c3 aircross','basalt'],
+  B: ['dzire','amaze','aura','tigor','xcent','zest','aspire','ameo','brezza','venue','sonet','nexon','xuv300','3xo','fronx','taisor','magnite','kiger','ecosport','exter','syros','kylaq','punch'],
+  A: ['alto','spresso','s-presso','kwid','wagonr','wagon r','celerio','tiago','santro','eon','ignis','nano','swift','baleno','i10','i20','altroz','glanza','polo','jazz','brio','micra','figo','beat','spark','ritz','estilo','comet','c3']
+};
+
+// ==================== GENERAL HELPERS ====================
+function todayStr() {
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  if (!t) return;
+  t.textContent = msg;
+  t.classList.remove('hidden');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => t.classList.add('hidden'), 2400);
+}
+
+function anyModalOpen() {
+  return Array.from(document.querySelectorAll('.modal-bg')).some(m => !m.classList.contains('hidden'));
+}
+
+function openModal(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.remove('hidden');
+  el.scrollTop = 0;
+  document.body.classList.add('modal-open');
+}
+
+function closeModal(id) {
+  const el = document.getElementById(id);
+  if (el) el.classList.add('hidden');
+  if (!anyModalOpen()) document.body.classList.remove('modal-open');
+}
+
+function quickPinHash(str) {
+  let h = 5381;
+  const s = 'wp7_salt_' + String(str || '');
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h) ^ s.charCodeAt(i);
+  return String(h >>> 0);
+}
+
+function getApiUrl() {
+  try { return (localStorage.getItem(API_URL_KEY) || '').trim(); } catch (e) { return ''; }
+}
+
+function setApiUrl(u) {
+  try { localStorage.setItem(API_URL_KEY, String(u || '').trim()); } catch (e) {}
+}
+
+function toggleApiUrlBox() {
+  document.getElementById('apiUrlBox').classList.toggle('hidden');
+}
+
+function saveDbCache() {
+  try { localStorage.setItem(DB_CACHE_KEY, JSON.stringify(DB)); } catch (e) {}
+}
+
+function loadDbCache() {
+  try {
+    const raw = localStorage.getItem(DB_CACHE_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    return (d && d.settings && Array.isArray(d.jobs)) ? d : null;
+  } catch (e) { return null; }
+}
+
+function loadQueue() {
+  try { const s = localStorage.getItem(QUEUE_KEY); syncQueue = s ? (JSON.parse(s) || []) : []; } catch (e) { syncQueue = []; }
+}
+
+function saveQueue() {
+  try { localStorage.setItem(QUEUE_KEY, JSON.stringify(syncQueue)); } catch (e) {}
+  updateSyncPill();
+}
+
+function enqueue(fn, args) {
+  syncQueue.push({ fn, args });
+  saveQueue();
+  saveDbCache();
+}
+
+function updateSyncPill(customTxt, cls) {
+  const el = document.getElementById('syncPill');
+  if (!el) return;
+  if (customTxt) { el.textContent = customTxt; el.className = 'sync-pill ' + (cls || ''); return; }
+  if (isSyncing) { el.textContent = 'Syncing...'; el.className = 'sync-pill pend'; }
+  else if (syncQueue.length > 0) { el.textContent = 'Pending (' + syncQueue.length + ')'; el.className = 'sync-pill pend'; }
+  else { el.textContent = 'Synced'; el.className = 'sync-pill'; }
+}
+
+function isSubseq(tok, word) {
+  let i = 0;
+  for (let j = 0; j < word.length && i < tok.length; j++) if (word[j] === tok[i]) i++;
+  return i === tok.length;
+}
+
+function katkaScore(query, text, boostWords) {
+  const tokens = String(query || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const hay = String(text || '').toLowerCase();
+  const words = hay.split(/[^a-z0-9]+/).filter(Boolean);
+  let score = 0;
+  for (const t of tokens) {
+    if (hay.indexOf(t) >= 0) score += 100;
+    else if (words.some(w => isSubseq(t, w))) score += 55;
+    else return 0;
+  }
+  if (boostWords && boostWords.length) {
+    boostWords.forEach(bw => { if (bw && bw.length > 1 && hay.indexOf(bw.toLowerCase()) >= 0) score += 45; });
+  }
+  return score || 1;
+}
+
+function detectSegment(make, model) {
+  const txt = (String(make || '') + ' ' + String(model || '')).toLowerCase();
+  if (!txt.trim()) return 'B';
+  for (const seg of ['LUX', 'D', 'C', 'B', 'A']) {
+    if (SEG_RULES[seg].some(k => txt.indexOf(k) >= 0)) return seg;
+  }
+  return 'B';
+}
+
+function guessPartCategory(name) {
+  const s = String(name || '').toLowerCase();
+  if (s.includes('oil filter')) return 'Oil Filter';
+  if (s.includes('air filter')) return 'Air Filter';
+  if (s.includes('ac filter') || s.includes('cabin')) return 'AC Filter';
+  if (s.includes('fuel filter') || s.includes('diesel filter')) return 'Fuel Filter';
+  if (s.includes('engine oil') || s.includes('5w') || s.includes('0w') || s.includes('10w') || s.includes('15w')) return 'Engine Oil';
+  if (s.includes('coolant') || s.includes('fluid') || s.includes('brake oil') || s.includes('gear oil')) return 'Coolant / Fluids';
+  if (s.includes('brake') || s.includes('clutch') || s.includes('disc') || s.includes('pad')) return 'Brake / Clutch';
+  if (s.includes('shock') || s.includes('strut') || s.includes('arm') || s.includes('link') || s.includes('bush')) return 'Suspension';
+  if (s.includes('bulb') || s.includes('relay') || s.includes('sensor') || s.includes('battery') || s.includes('horn') || s.includes('fuse')) return 'Electrical';
+  return 'Parts';
+}
+
+function nextLocalJobNo(docType) {
+  const seq = Number(DB.settings.nextJobSeq) || 101;
+  const prefix = docType === 'SALE' ? 'SL' : (docType === 'EST' ? 'EST' : (DB.settings.jobPrefix || 'JC'));
+  DB.settings.nextJobSeq = String(seq + 1);
+  return prefix + '-' + seq;
+}
+
+// ==================== API & TRUE 2-WAY SYNC ====================
+async function apiPost(payload) {
+  const url = getApiUrl();
+  if (!url) throw new Error('Please enter your Google Apps Script /exec API URL.');
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(payload),
+    redirect: 'follow'
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' — Check Web App deployment access (Anyone).');
+  const txt = await res.text();
+  let json;
+  try { json = JSON.parse(txt); } catch (e) {
+    throw new Error('Invalid API response. Ensure Code.gs v7 is deployed with "Who has access: Anyone".');
+  }
+  if (!json.ok) throw new Error(json.error || 'Server error');
+  return json;
+}
+
+async function syncNow(silent) {
+  if (!PIN || isSyncing) return;
+  if (silent && syncQueue.length === 0 && anyModalOpen()) return;
+  isSyncing = true;
+  updateSyncPill();
+  try {
+    if (syncQueue.length > 0) {
+      const batch = syncQueue.slice();
+      const res = await apiPost({ action: 'batch', pin: PIN, ops: batch });
+      syncQueue = syncQueue.slice(batch.length);
+      saveQueue();
+      if (syncQueue.length === 0 && res.data) {
+        DB = res.data;
+        saveDbCache();
+        fillSettingsUI();
+        renderActiveTab();
+      }
+    } else {
+      const res = await apiPost({ action: 'pull', pin: PIN, since: DB.settings.lastModified || '0' });
+      if (!res.unchanged && res.data && syncQueue.length === 0) {
+        DB = res.data;
+        saveDbCache();
+        fillSettingsUI();
+        renderActiveTab();
+      }
+    }
+    isSyncing = false;
+    updateSyncPill('Synced', '');
+    if (!silent) toast('Synced with Google Sheets.');
+  } catch (err) {
+    isSyncing = false;
+    const msg = err && err.message ? err.message : String(err);
+    if (msg.indexOf('WRONG_PIN') >= 0) {
+      try { localStorage.removeItem(PIN_HASH_KEY); } catch (e) {}
+      lockApp();
+      document.getElementById('pinErr').textContent = 'PIN changed on another device. Please unlock again.';
+    } else {
+      updateSyncPill('Sync Error', 'err');
+      if (!silent) toast('Sync failed: ' + msg);
+    }
+  }
+}
+
+function startSyncTimer() {
+  if (syncTimer) clearInterval(syncTimer);
+  const sec = Number(DB.settings.syncSec !== undefined ? DB.settings.syncSec : 30);
+  if (sec > 0) syncTimer = setInterval(() => syncNow(true), sec * 1000);
+}
+
+// Auto-pull immediately when switching back to PC tab or opening mobile app!
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && PIN) syncNow(true);
+});
+window.addEventListener('focus', () => {
+  if (PIN && !anyModalOpen()) syncNow(true);
+});
+window.addEventListener('beforeunload', e => {
+  if (syncQueue.length > 0) { e.preventDefault(); e.returnValue = ''; }
+});
+
+// ==================== PWA INSTALL & SERVICE WORKER ====================
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
+
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredPWA = e;
+  document.getElementById('installBtnSide').classList.remove('hidden');
+  document.getElementById('installBtnTop').classList.remove('hidden');
+});
+
+function installPWA() {
+  if (!deferredPWA) return toast('Use browser menu -> Install App / Add to Home Screen.');
+  deferredPWA.prompt();
+  deferredPWA.userChoice.then(() => {
+    deferredPWA = null;
+    document.getElementById('installBtnSide').classList.add('hidden');
+    document.getElementById('installBtnTop').classList.add('hidden');
+  });
+}
+
+// ==================== AUTH & NAVIGATION ====================
+function enterApp(fromCache) {
+  document.getElementById('lockScreen').classList.add('hidden');
+  document.getElementById('appShell').classList.remove('hidden');
+  document.getElementById('unlockBtn').textContent = 'Unlock';
+
+  const t = todayStr();
+  document.getElementById('txFrom').value = t.slice(0, 7) + '-01';
+  document.getElementById('txTo').value = t;
+  setRepRange('month', true);
+  fillSettingsUI();
+  startSyncTimer();
+  updateSyncPill(fromCache ? 'Refreshing...' : 'Synced', fromCache ? 'pend' : '');
+  renderAll();
+}
+
+async function doUnlock(silentPin) {
+  const p = silentPin || document.getElementById('pinInp').value.trim();
+  if (!p) return;
+  const typedUrl = (document.getElementById('apiUrlInp').value || '').trim();
+  if (typedUrl) setApiUrl(typedUrl);
+  if (!getApiUrl()) {
+    document.getElementById('apiUrlBox').classList.remove('hidden');
+    document.getElementById('pinErr').textContent = 'Please paste your Google Sheet /exec URL.';
+    return;
+  }
+
+  document.getElementById('pinErr').textContent = '';
+  loadQueue();
+
+  // Instant Cache-First Unlock
+  const cached = loadDbCache();
+  let savedHash = '';
+  try { savedHash = localStorage.getItem(PIN_HASH_KEY) || ''; } catch (e) {}
+  if (cached && savedHash && savedHash === quickPinHash(p)) {
+    PIN = p;
+    DB = cached;
+    try { sessionStorage.setItem('wp7_pin', p); } catch (e) {}
+    enterApp(true);
+    setTimeout(() => syncNow(true), 80);
+    return;
+  }
+
+  document.getElementById('unlockBtn').textContent = 'Connecting...';
+  try {
+    const res = await apiPost({ action: 'load', pin: p });
+    PIN = p;
+    DB = res.data;
+    try {
+      sessionStorage.setItem('wp7_pin', p);
+      localStorage.setItem(PIN_HASH_KEY, quickPinHash(p));
+    } catch (e) {}
+    saveDbCache();
+    enterApp(false);
+    if (syncQueue.length > 0) syncNow(true);
+  } catch (err) {
+    document.getElementById('unlockBtn').textContent = 'Unlock';
+    const msg = err && err.message ? err.message : String(err);
+    document.getElementById('pinErr').textContent = msg.indexOf('WRONG_PIN') >= 0 ? 'Incorrect PIN. Try again.' : msg;
+    document.getElementById('apiUrlBox').classList.remove('hidden');
+  }
+}
+
+function lockApp() {
+  PIN = '';
+  if (syncTimer) clearInterval(syncTimer);
+  try { sessionStorage.removeItem('wp7_pin'); } catch (e) {}
+  document.querySelectorAll('.modal-bg').forEach(m => m.classList.add('hidden'));
+  document.body.classList.remove('modal-open');
+  document.getElementById('pinInp').value = '';
+  document.getElementById('appShell').classList.add('hidden');
+  document.getElementById('lockScreen').classList.remove('hidden');
+}
+
+const TAB_TITLES = { home: 'Dashboard', inventory: 'Inventory', khata: 'Parties & Khata', reports: 'Reports', settings: 'Settings & Print' };
+
+function goTab(name) {
+  activeTab = name;
+  ['home', 'inventory', 'khata', 'reports', 'settings'].forEach(t => {
+    document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
+  });
+  document.querySelectorAll('.nav-item, .bnav-btn').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-tab') === name);
+  });
+  document.getElementById('topBrand').textContent = TAB_TITLES[name] || 'Dashboard';
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  renderActiveTab();
+}
+
+function openKhataSub(sub) { goTab('khata'); setKhataSub(sub); }
+function openAllTx() { openKhataSub('alltx'); }
+
+function setKhataSub(sub) {
+  khataSub = sub;
+  ['parties', 'dues', 'alltx'].forEach(x => {
+    document.getElementById('k-' + x).classList.toggle('hidden', x !== sub);
+    document.getElementById('kt-' + x).classList.toggle('active', x === sub);
+  });
+  renderKhataAll();
+}
+
+function renderActiveTab() {
+  document.getElementById('sideBrand').textContent = DB.settings.companyName || 'Workshop Pro';
+  if (activeTab === 'home') { renderHome(); renderHomeChart(); }
+  else if (activeTab === 'inventory') renderInventory();
+  else if (activeTab === 'khata') renderKhataAll();
+  else if (activeTab === 'reports') renderReports();
+  else if (activeTab === 'settings') { renderLabourMaster(); renderMechanics(); }
+}
+
+function renderAll() {
+  saveDbCache();
+  renderActiveTab();
+}
+
+// ==================== DASHBOARD & CHART ====================
+function getSupplierBalances() {
+  const map = {};
+  (DB.supplierTx || []).forEach(t => {
+    const k = (t.supplierName || '').trim();
+    if (!k) return;
+    if (!map[k]) map[k] = { name: k, phone: t.phone || '', bills: 0, paid: 0 };
+    if (t.phone) map[k].phone = t.phone;
+    if (t.txType === 'BILL') map[k].bills += Number(t.amount) || 0;
+    else map[k].paid += Number(t.amount) || 0;
+  });
+  return Object.values(map).map(x => ({ ...x, bal: Math.max(0, x.bills - x.paid) })).sort((a, b) => b.bal - a.bal);
+}
+
+function renderHome() {
+  const t = todayStr();
+  const todayIn = DB.payments.filter(p => p.type === 'IN' && p.date === t);
+  const todayOut = DB.payments.filter(p => p.type === 'OUT' && p.date === t);
+  const tCashIn = todayIn.filter(p => p.mode === 'Cash').reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const tCashOut = todayOut.filter(p => p.mode === 'Cash').reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const netCash = tCashIn - tCashOut;
+  const tUpi = todayIn.filter(p => p.mode !== 'Cash').reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const todaySale = DB.jobs.filter(j => j.docType !== 'EST' && j.status !== 'ESTIMATE' && j.date === t).reduce((s, j) => s + (Number(j.grandTotal) || 0), 0);
+  const recList = DB.jobs.filter(j => j.docType !== 'EST' && j.status !== 'ESTIMATE' && (Number(j.balance) || 0) > 0);
+  const totRec = recList.reduce((s, j) => s + (Number(j.balance) || 0), 0);
+  const supList = getSupplierBalances().filter(s => s.bal > 0);
+  const totPay = supList.reduce((s, x) => s + x.bal, 0);
+
+  document.getElementById('homeStats').innerHTML = `
+    <div class="stat"><div class="stat-l">Today's Sales</div><div class="stat-v" style="color:var(--pri)">${fmt(todaySale)}</div></div>
+    <div class="stat"><div class="stat-l">Day Cash (Net)</div><div class="stat-v" style="color:${netCash >= 0 ? 'var(--ok)' : 'var(--err)'}">${fmt(netCash)}</div><div class="mut">In ${fmt(tCashIn)} • Out ${fmt(tCashOut)}</div></div>
+    <div class="stat"><div class="stat-l">Today's UPI / Bank</div><div class="stat-v" style="color:#0369a1">${fmt(tUpi)}</div></div>
+    <div class="stat"><div class="stat-l">Receivables</div><div class="stat-v" style="color:var(--err)">${fmt(totRec)}</div></div>
+    <div class="stat"><div class="stat-l">Payables</div><div class="stat-v" style="color:var(--warn)">${fmt(totPay)}</div></div>
+  `;
+
+  ['WIP', 'PENDING', 'READY', 'ESTIMATE'].forEach(st => {
+    const el = document.getElementById('cnt-' + st);
+    if (el) el.textContent = DB.jobs.filter(j => j.status === st).length;
+  });
+
+  renderBoard();
+
+  document.getElementById('homeReceivables').innerHTML = recList.length ? recList.slice(0, 6).map(j => `
+    <div class="row" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid #f1f5f9;">
+      <div><b>${esc(j.customerName)}</b> <span class="mut">${esc(j.carNo)} (${esc(j.jobNo)})</span></div>
+      <div class="row">
+        <b style="color:var(--err)">${fmt(j.balance)}</b>
+        <button class="btn btn-ok btn-sm" onclick="openPayModal('IN','${j.id}')">Collect</button>
+        <button class="btn btn-out btn-sm" onclick="waReminder('${j.id}','BAL')">WA</button>
+      </div>
+    </div>`).join('') : '<div class="mut">No pending customer receivables.</div>';
+
+  document.getElementById('homePayables').innerHTML = supList.length ? supList.slice(0, 6).map(s => `
+    <div class="row" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid #f1f5f9;">
+      <div><b>${esc(s.name)}</b> <span class="mut">${esc(s.phone)}</span></div>
+      <div class="row">
+        <b style="color:var(--warn)">${fmt(s.bal)}</b>
+        <button class="btn btn-warn btn-sm" onclick="openPayModal('OUT','','${esc(s.name)}')">Pay</button>
+      </div>
+    </div>`).join('') : '<div class="mut">No pending supplier payables.</div>';
+}
+
+function toggleHomeChart() {
+  const wrap = document.getElementById('homeChartWrap');
+  const btn = document.getElementById('toggleChartBtn');
+  const nowHidden = wrap.classList.toggle('hidden');
+  btn.textContent = nowHidden ? 'Show' : 'Hide';
+}
+
+function renderHomeChart() {
+  const period = document.getElementById('chPeriod').value;
+  const metric = document.getElementById('chMetric').value;
+  const cType = document.getElementById('chType').value;
+
+  const now = new Date();
+  const buckets = [];
+  const sales = DB.jobs.filter(j => j.docType !== 'EST' && j.status !== 'ESTIMATE' && (Number(j.grandTotal) || 0) > 0);
+  const paysIn = DB.payments.filter(p => p.type === 'IN');
+
+  if (period === '7d') {
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      buckets.push({ lbl: d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }), match: dt => dt === iso });
+    }
+  } else if (period === 'month') {
+    const ym = todayStr().slice(0, 7);
+    const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    [[1, 5], [6, 10], [11, 15], [16, 20], [21, 25], [26, lastDay]].forEach(([s, e]) => {
+      buckets.push({
+        lbl: s + '-' + e,
+        match: dt => dt && dt.startsWith(ym) && Number(dt.slice(8, 10)) >= s && Number(dt.slice(8, 10)) <= e
+      });
+    });
+  } else if (period === '6m') {
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const ym = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+      buckets.push({ lbl: d.toLocaleDateString('en-IN', { month: 'short', year: '2-digit' }), match: dt => (dt || '').startsWith(ym) });
+    }
+  } else {
+    const yr = String(now.getFullYear());
+    ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'].forEach((m, idx) => {
+      const ym = yr + '-' + String(idx + 1).padStart(2, '0');
+      buckets.push({ lbl: m, match: dt => (dt || '').startsWith(ym) });
+    });
+  }
+
+  let totSale = 0, totIn = 0, totBills = 0, totParts = 0, totLab = 0;
+  const pts = buckets.map(b => {
+    const bSales = sales.filter(j => b.match(j.date));
+    const bIn = paysIn.filter(p => b.match(p.date)).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const sVal = bSales.reduce((s, j) => s + (Number(j.grandTotal) || 0), 0);
+    const pVal = bSales.reduce((s, j) => s + (Number(j.partsSub) || 0), 0);
+    const lVal = bSales.reduce((s, j) => s + (Number(j.labourSub) || 0), 0);
+    totSale += sVal; totIn += bIn; totBills += bSales.length; totParts += pVal; totLab += lVal;
+    return { lbl: b.lbl, val: metric === 'in' ? bIn : (metric === 'count' ? bSales.length : sVal), pVal, lVal };
+  });
+
+  const avg = totBills ? Math.round(totSale / totBills) : 0;
+  document.getElementById('homeChartSummary').innerHTML = `
+    <span>Total Sale: <b style="color:var(--pri)">${fmt(totSale)}</b></span>
+    <span>Collection: <b style="color:var(--ok)">${fmt(totIn)}</b></span>
+    <span>Bills: <b>${totBills}</b> (Avg ${fmt(avg)})</span>
+    <span>Parts: <b>${fmt(totParts)}</b> • Labour: <b style="color:#6d28d9">${fmt(totLab)}</b></span>
+  `;
+
+  const W = Math.max(520, pts.length * 64), H = 185, padL = 14, padR = 14, padT = 26, padB = 28;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const maxV = Math.max(1, ...pts.map(p => cType === 'split' ? (p.pVal + p.lVal) : p.val));
+  const step = plotW / pts.length;
+  const shortVal = v => metric === 'count' ? String(v) : (v >= 100000 ? (v / 100000).toFixed(1) + 'L' : (v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(Math.round(v))));
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:440px;height:185px;display:block;">`;
+  for (let g = 0; g <= 3; g++) {
+    const y = padT + (plotH * g / 3);
+    svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>`;
+  }
+
+  if (cType === 'bar') {
+    const bw = Math.min(34, step * 0.56);
+    const col = metric === 'in' ? '#15803d' : (metric === 'count' ? '#6d28d9' : '#1e40af');
+    pts.forEach((p, i) => {
+      const cx = padL + step * i + step / 2;
+      const bh = Math.round((p.val / maxV) * plotH);
+      const y = padT + plotH - bh;
+      svg += `<rect x="${cx - bw / 2}" y="${y}" width="${bw}" height="${Math.max(2, bh)}" rx="5" fill="${col}"/>`;
+      if (p.val > 0) svg += `<text x="${cx}" y="${y - 5}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">${shortVal(p.val)}</text>`;
+      svg += `<text x="${cx}" y="${H - 8}" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">${esc(p.lbl)}</text>`;
+    });
+  } else if (cType === 'line') {
+    const col = metric === 'in' ? '#15803d' : (metric === 'count' ? '#6d28d9' : '#1e40af');
+    const coords = pts.map((p, i) => ({ x: padL + step * i + step / 2, y: padT + plotH - (p.val / maxV) * plotH, p }));
+    const poly = coords.map(c => `${c.x},${c.y}`).join(' ');
+    const area = `${coords[0].x},${padT + plotH} ` + poly + ` ${coords[coords.length - 1].x},${padT + plotH}`;
+    svg += `<polygon points="${area}" fill="${col}" fill-opacity="0.12"/>`;
+    svg += `<polyline points="${poly}" fill="none" stroke="${col}" stroke-width="3" stroke-linejoin="round"/>`;
+    coords.forEach(c => {
+      svg += `<circle cx="${c.x}" cy="${c.y}" r="4.5" fill="#fff" stroke="${col}" stroke-width="2.5"/>`;
+      if (c.p.val > 0) svg += `<text x="${c.x}" y="${c.y - 8}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">${shortVal(c.p.val)}</text>`;
+      svg += `<text x="${c.x}" y="${H - 8}" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">${esc(c.p.lbl)}</text>`;
+    });
+  } else {
+    const bw = Math.min(34, step * 0.56);
+    pts.forEach((p, i) => {
+      const cx = padL + step * i + step / 2;
+      const pH = Math.round((p.pVal / maxV) * plotH);
+      const lH = Math.round((p.lVal / maxV) * plotH);
+      const yP = padT + plotH - pH, yL = yP - lH;
+      if (pH > 0) svg += `<rect x="${cx - bw / 2}" y="${yP}" width="${bw}" height="${pH}" fill="#1e40af"/>`;
+      if (lH > 0) svg += `<rect x="${cx - bw / 2}" y="${yL}" width="${bw}" height="${lH}" rx="4" fill="#6d28d9"/>`;
+      const tot = p.pVal + p.lVal;
+      if (tot > 0) svg += `<text x="${cx}" y="${yL - 5}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">${shortVal(tot)}</text>`;
+      svg += `<text x="${cx}" y="${H - 8}" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">${esc(p.lbl)}</text>`;
+    });
+    svg += `<rect x="${W - 150}" y="4" width="10" height="10" fill="#1e40af"/><text x="${W - 136}" y="13" font-size="10.5" font-weight="700" fill="#334155">Parts</text>`;
+    svg += `<rect x="${W - 92}" y="4" width="10" height="10" fill="#6d28d9"/><text x="${W - 78}" y="13" font-size="10.5" font-weight="700" fill="#334155">Labour</text>`;
+  }
+  svg += '</svg>';
+  document.getElementById('homeChartBox').innerHTML = svg;
+}
+
+function setBoardFilter(st) {
+  boardFilter = st;
+  ['WIP', 'PENDING', 'READY', 'ESTIMATE', 'DELIVERED'].forEach(x => {
+    document.getElementById('st-' + x).classList.toggle('active', x === st);
+  });
+  renderBoard();
+}
+
+function renderBoard() {
+  let list = DB.jobs.filter(j => j.status === boardFilter).sort((a, b) => (b.updatedAt || b.date || '').localeCompare(a.updatedAt || a.date || ''));
+  if (boardFilter === 'DELIVERED') list = list.slice(0, 25);
+  const box = document.getElementById('boardList');
+  if (!list.length) { box.innerHTML = '<div class="mut">No vehicles in this section.</div>'; return; }
+  const now = new Date();
+  box.innerHTML = list.map(j => {
+    const isOverdue = j.status === 'PENDING' && j.schedDateTime && new Date(j.schedDateTime) <= now;
+    const cls = isOverdue ? 'OVERDUE' : j.status;
+    return `<div class="job-card ${cls}">
+      <div class="row" style="justify-content:space-between;">
+        <div>
+          <b style="font-size:14.5px;">${esc(j.carNo || 'Counter Sale')}</b>
+          <span class="badge">${esc(j.jobNo)}</span>
+          <span class="badge">${esc(j.make)} ${esc(j.model)} (Seg ${esc(j.segment)})</span>
+          ${isOverdue ? '<span class="badge b-err">REMINDER DUE</span>' : ''}
+        </div>
+        <div><b>${j.grandTotal > 0 ? fmt(j.grandTotal) : 'No Bill Yet'}</b> ${j.balance > 0 ? `<span class="badge b-err">Due: ${fmt(j.balance)}</span>` : ''}</div>
+      </div>
+      <div class="mut" style="margin:5px 0;">
+        Customer: <b>${esc(j.customerName)}</b> (${esc(j.customerPhone || '-')}) • Date: ${esc(fmtDateIN(j.date))} • KM: ${j.odometer || '-'}
+        ${j.mechanics ? ' • Mechanic: <b>' + esc(j.mechanics) + '</b>' : ''}
+        ${j.schedDateTime ? ' • Scheduled: <b style="color:var(--warn)">' + esc(j.schedDateTime.replace('T', ' ')) + '</b>' : ''}
+      </div>
+      ${j.complaints && j.complaints.length ? `<div style="font-size:12.5px;margin:4px 0;"><b>Complaints:</b> ${j.complaints.map(esc).join(' • ')}</div>` : ''}
+      <div class="row" style="margin-top:9px;">
+        ${j.status === 'PENDING' ? `<button class="btn btn-ok btn-sm" onclick="openStartWork('${j.id}')">Start Work</button>` : ''}
+        <button class="btn btn-pri btn-sm" onclick="openBillModal('${j.id}')">${j.grandTotal > 0 ? 'Edit Bill' : 'Create Bill'}</button>
+        ${j.docType !== 'SALE' ? `<button class="btn btn-out btn-sm" onclick="openJobModal('EDIT','${j.id}')">Edit Card</button>` : ''}
+        ${j.docType !== 'SALE' ? `<button class="btn btn-out btn-sm" onclick="printMechanicCopy('${j.id}')">Mech Copy</button>` : ''}
+        ${j.grandTotal > 0 ? `<button class="btn btn-ok btn-sm" onclick="shareJobBillImage('${j.id}')">Share Image</button>` : ''}
+        ${j.grandTotal > 0 ? `<button class="btn btn-out btn-sm" onclick="printCustomerDoc('${j.id}')">Print</button>` : ''}
+        ${j.customerPhone ? `<button class="btn btn-out btn-sm" onclick="waReminder('${j.id}','AUTO')">WA Text</button>` : ''}
+        ${j.status === 'READY' ? `<button class="btn btn-warn btn-sm" onclick="quickDeliver('${j.id}')">Deliver</button>` : ''}
+        <button class="btn btn-err btn-sm" onclick="removeJob('${j.id}')">Del</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderHistorySearch() {
+  const q = document.getElementById('globalSearch').value.trim().toLowerCase();
+  const box = document.getElementById('historyResult');
+  if (q.length < 2) { box.innerHTML = ''; return; }
+  const hits = DB.jobs.filter(j => (j.carNo + ' ' + j.customerName + ' ' + j.customerPhone + ' ' + j.jobNo + ' ' + j.model).toLowerCase().indexOf(q) >= 0)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 12);
+  if (!hits.length) { box.innerHTML = '<div class="mut">No matching service records found.</div>'; return; }
+  box.innerHTML = `<div class="tbl-wrap"><table>
+    <tr><th>Date</th><th>Bill / Job</th><th>Vehicle</th><th>Customer</th><th>KM</th><th>Work</th><th>Total</th><th>Status</th><th></th></tr>
+    ${hits.map(j => `<tr>
+      <td>${esc(fmtDateIN(j.date))}</td><td><b>${esc(j.jobNo)}</b></td><td><b>${esc(j.carNo)}</b> ${esc(j.model)}</td>
+      <td>${esc(j.customerName)}<br><span class="mut">${esc(j.customerPhone)}</span></td><td>${j.odometer || '-'}</td>
+      <td style="max-width:220px;">${(j.complaints || []).slice(0, 3).map(esc).join(', ') || (j.parts || []).slice(0, 2).map(p => esc(p.name)).join(', ')}</td>
+      <td><b>${fmt(j.grandTotal)}</b></td><td><span class="badge">${esc(j.status)}</span></td>
+      <td><button class="btn btn-out btn-sm" onclick="openBillModal('${j.id}')">Open</button> <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${j.id}')">Print</button></td>
+    </tr>`).join('')}
+  </table></div>`;
+}
+
+// ==================== OPTIMISTIC CUSTOMER & VEHICLE HELPERS ====================
+function localUpsertCustomer(c) {
+  if (!c.name) return c.id || '';
+  const cleanPh = String(c.phone || '').replace(/\D/g, '');
+  const ex = DB.customers.find(x => (c.id && x.id === c.id) || (!c.id && cleanPh && x.phone.replace(/\D/g, '') === cleanPh));
+  if (ex) {
+    ex.name = c.name;
+    ex.phone = cleanPh || ex.phone;
+    if (c.address !== undefined) ex.address = c.address;
+    if (c.dob !== undefined) ex.dob = c.dob;
+    return ex.id;
+  }
+  const cid = c.id || ('C' + Date.now());
+  DB.customers.push({ id: cid, name: c.name, phone: cleanPh, address: c.address || '', dob: c.dob || '' });
+  return cid;
+}
+
+function localUpsertVehicle(v, custId) {
+  const carNo = String(v.carNo || '').toUpperCase().replace(/\s+/g, '').trim();
+  if (!carNo) return '';
+  const ex = DB.vehicles.find(x => x.carNo.toUpperCase().replace(/\s+/g, '') === carNo);
+  if (ex) {
+    ex.customerId = custId || ex.customerId;
+    ex.make = v.make || ex.make;
+    ex.model = v.model || ex.model;
+    ex.segment = v.segment || ex.segment;
+    ex.fuelType = v.fuelType || ex.fuelType;
+    if (v.colour !== undefined) ex.colour = v.colour;
+    if (v.odometer > 0) ex.lastKm = v.odometer;
+    ex.lastDate = v.date || todayStr();
+    return carNo;
+  }
+  DB.vehicles.push({ carNo, customerId: custId, make: v.make || '', model: v.model || '', segment: v.segment || 'B', fuelType: v.fuelType || 'Petrol', colour: v.colour || '', lastKm: v.odometer || 0, lastDate: v.date || todayStr() });
+  return carNo;
+}
+
+// ==================== JOB CARD MODAL ====================
+function openJobModal(mode, id) {
+  const cList = (DB.settings.commonComplaints || '').split(',').map(x => x.trim()).filter(Boolean);
+  document.getElementById('compSuggest').innerHTML = cList.map(c => `<option value="${esc(c)}">`).join('');
+  document.getElementById('jMechChecks').innerHTML = DB.mechanics.length ? DB.mechanics.map(m =>
+    `<label class="chk-inline" style="background:#fff;padding:5px 10px;border:1px solid #cbd5e1;border-radius:8px;"><input type="checkbox" class="j-mech" value="${esc(m.name)}"> ${esc(m.name)}</label>`
+  ).join('') : '<span class="mut">No mechanics added yet (Settings -> Mechanics).</span>';
+
+  ['jId','jCustId','jNo','jCName','jCPhone','jCAddr','jCDob','jCarNo','jMake','jModel','jColour','jKm','jNote','jSched'].forEach(x => document.getElementById(x).value = '');
+  document.getElementById('jDate').value = todayStr();
+  document.getElementById('jSeg').value = 'B';
+  document.getElementById('jFuel').value = 'Petrol';
+  document.getElementById('lastKmHint').textContent = '';
+  document.getElementById('custCarsBar').innerHTML = '';
+  document.querySelectorAll('.chk-item').forEach(c => { c.checked = false; });
+  selectedFuel = '';
+  document.querySelectorAll('.fuel-btn').forEach(b => b.classList.remove('active'));
+  document.querySelector('input[name="startMode"][value="NOW"]').checked = true;
+  toggleStartMode();
+
+  let comps = [''];
+  if (mode === 'EDIT' && id) {
+    const j = DB.jobs.find(x => x.id === id);
+    if (j) {
+      document.getElementById('jmTitle').textContent = 'Edit Job Card: ' + j.jobNo;
+      document.getElementById('jId').value = j.id;
+      document.getElementById('jCustId').value = j.customerId || '';
+      document.getElementById('jNo').value = j.jobNo;
+      document.getElementById('jDate').value = j.date;
+      document.getElementById('jCName').value = j.customerName;
+      document.getElementById('jCPhone').value = j.customerPhone;
+      const cu = DB.customers.find(c => c.id === j.customerId);
+      if (cu) { document.getElementById('jCAddr').value = cu.address || ''; document.getElementById('jCDob').value = cu.dob || ''; }
+      document.getElementById('jCarNo').value = j.carNo;
+      document.getElementById('jMake').value = j.make;
+      document.getElementById('jModel').value = j.model;
+      document.getElementById('jSeg').value = j.segment || 'B';
+      document.getElementById('jFuel').value = j.fuelType || 'Petrol';
+      document.getElementById('jColour').value = j.colour || '';
+      document.getElementById('jKm').value = j.odometer || '';
+      document.getElementById('jNote').value = j.note || '';
+      selectedFuel = j.fuelLevel || '';
+      document.querySelectorAll('.fuel-btn').forEach(b => { if (b.textContent === selectedFuel) b.classList.add('active'); });
+      const chks = (j.checkItems || '').split(',').map(x => x.trim());
+      document.querySelectorAll('.chk-item').forEach(c => { c.checked = chks.includes(c.value); });
+      const ms = (j.mechanics || '').split(',').map(x => x.trim());
+      document.querySelectorAll('.j-mech').forEach(c => { c.checked = ms.includes(c.value); });
+      if (j.status === 'PENDING') {
+        document.querySelector('input[name="startMode"][value="LATER"]').checked = true;
+        document.getElementById('jSched').value = j.schedDateTime || '';
+        toggleStartMode();
+      }
+      comps = (j.complaints && j.complaints.length) ? [...j.complaints, ''] : [''];
+    }
+  } else {
+    document.getElementById('jmTitle').textContent = 'New Job Card';
+  }
+  renderCompInputs(comps);
+  openModal('jobModal');
+}
+
+function renderCompInputs(arr) {
+  document.getElementById('compList').innerHTML = arr.map((val, idx) => `
+    <div class="row" style="margin-bottom:6px;">
+      <span class="mut" style="width:20px;">${idx + 1}.</span>
+      <input class="comp-in" list="compSuggest" value="${esc(val)}" placeholder="Enter or select complaint..." oninput="onCompType()" style="flex:1;">
+    </div>`).join('');
+}
+
+function onCompType() {
+  const ins = Array.from(document.querySelectorAll('.comp-in'));
+  if (ins[ins.length - 1] && ins[ins.length - 1].value.trim() !== '') {
+    const div = document.createElement('div');
+    div.className = 'row'; div.style.marginBottom = '6px';
+    div.innerHTML = `<span class="mut" style="width:20px;">${ins.length + 1}.</span><input class="comp-in" list="compSuggest" placeholder="Next complaint..." oninput="onCompType()" style="flex:1;">`;
+    document.getElementById('compList').appendChild(div);
+  }
+}
+
+function pickFuel(val, el) {
+  selectedFuel = val;
+  document.querySelectorAll('.fuel-btn').forEach(b => b.classList.remove('active'));
+  el.classList.add('active');
+}
+
+function toggleStartMode() {
+  const later = document.querySelector('input[name="startMode"]:checked').value === 'LATER';
+  document.getElementById('mechPickBox').classList.toggle('hidden', later);
+  document.getElementById('schedBox').classList.toggle('hidden', !later);
+}
+
+function autoDetectSeg() {
+  document.getElementById('jSeg').value = detectSegment(document.getElementById('jMake').value, document.getElementById('jModel').value);
+}
+
+function searchCust(by) {
+  const q = document.getElementById(by === 'name' ? 'jCName' : 'jCPhone').value.trim().toLowerCase();
+  const box = document.getElementById(by === 'name' ? 'acCustName' : 'acCustPhone');
+  if (q.length < 2) { box.classList.add('hidden'); return; }
+  const hits = DB.customers.filter(c => (c.name + ' ' + c.phone).toLowerCase().indexOf(q) >= 0).slice(0, 8);
+  if (!hits.length) { box.classList.add('hidden'); return; }
+  box.innerHTML = hits.map(c => `<div class="ac-item" onclick="pickCust('${c.id}')"><b>${esc(c.name)}</b><span class="mut">${esc(c.phone)}</span></div>`).join('');
+  box.classList.remove('hidden');
+}
+
+function pickCust(id) {
+  const c = DB.customers.find(x => x.id === id);
+  if (!c) return;
+  document.getElementById('jCustId').value = c.id;
+  document.getElementById('jCName').value = c.name;
+  document.getElementById('jCPhone').value = c.phone;
+  document.getElementById('jCAddr').value = c.address || '';
+  document.getElementById('jCDob').value = c.dob || '';
+  document.getElementById('acCustName').classList.add('hidden');
+  document.getElementById('acCustPhone').classList.add('hidden');
+  const cars = DB.vehicles.filter(v => v.customerId === c.id);
+  document.getElementById('custCarsBar').innerHTML = cars.length ? '<span class="mut">Saved Cars: </span>' + cars.map(v =>
+    `<span class="chip" onclick="pickCar('${esc(v.carNo)}')">${esc(v.carNo)} (${esc(v.model)})</span>`
+  ).join('') : '';
+}
+
+function searchCar() {
+  const q = document.getElementById('jCarNo').value.trim().toUpperCase().replace(/\s+/g, '');
+  const box = document.getElementById('acCar');
+  if (q.length < 2) { box.classList.add('hidden'); return; }
+  const hits = DB.vehicles.filter(v => v.carNo.toUpperCase().indexOf(q) >= 0).slice(0, 8);
+  if (!hits.length) { box.classList.add('hidden'); return; }
+  box.innerHTML = hits.map(v => `<div class="ac-item" onclick="pickCar('${esc(v.carNo)}')"><b>${esc(v.carNo)}</b><span class="mut">${esc(v.make)} ${esc(v.model)}</span></div>`).join('');
+  box.classList.remove('hidden');
+}
+
+function pickCar(carNo) {
+  const v = DB.vehicles.find(x => x.carNo.toUpperCase() === carNo.toUpperCase());
+  if (!v) return;
+  document.getElementById('jCarNo').value = v.carNo;
+  document.getElementById('jMake').value = v.make;
+  document.getElementById('jModel').value = v.model;
+  document.getElementById('jSeg').value = v.segment || detectSegment(v.make, v.model);
+  document.getElementById('jFuel').value = v.fuelType || 'Petrol';
+  document.getElementById('jColour').value = v.colour || '';
+  document.getElementById('lastKmHint').textContent = v.lastKm ? `(Last: ${v.lastKm.toLocaleString('en-IN')} km on ${fmtDateIN(v.lastDate)})` : '';
+  document.getElementById('acCar').classList.add('hidden');
+  if (!document.getElementById('jCName').value.trim() && v.customerId) pickCust(v.customerId);
+}
+
+function submitJobCard(andPrintMech) {
+  const cName = document.getElementById('jCName').value.trim();
+  const carNo = document.getElementById('jCarNo').value.trim().toUpperCase().replace(/\s+/g, '');
+  if (!cName || !carNo) return alert('Please enter Customer Name and Car Number.');
+  const isLater = document.querySelector('input[name="startMode"]:checked').value === 'LATER';
+  const mechs = isLater ? '' : Array.from(document.querySelectorAll('.j-mech:checked')).map(c => c.value).join(', ');
+  const checks = Array.from(document.querySelectorAll('.chk-item:checked')).map(c => c.value).join(', ');
+  const comps = Array.from(document.querySelectorAll('.comp-in')).map(i => i.value.trim()).filter(Boolean);
+  const id = document.getElementById('jId').value || ('J' + Date.now());
+  const prevIdx = DB.jobs.findIndex(x => x.id === id);
+  const prev = prevIdx >= 0 ? DB.jobs[prevIdx] : null;
+  const jobNo = document.getElementById('jNo').value.trim() || (prev ? prev.jobNo : nextLocalJobNo('JOB'));
+  const dt = document.getElementById('jDate').value || todayStr();
+
+  const custId = localUpsertCustomer({
+    id: document.getElementById('jCustId').value, name: cName,
+    phone: document.getElementById('jCPhone').value.trim(),
+    address: document.getElementById('jCAddr').value.trim(), dob: document.getElementById('jCDob').value
+  });
+  localUpsertVehicle({
+    carNo, make: document.getElementById('jMake').value.trim(), model: document.getElementById('jModel').value.trim(),
+    segment: document.getElementById('jSeg').value, fuelType: document.getElementById('jFuel').value,
+    colour: document.getElementById('jColour').value.trim(), odometer: Number(document.getElementById('jKm').value) || 0, date: dt
+  }, custId);
+
+  const doc = {
+    id, jobNo, docType: 'JOB', date: dt,
+    status: isLater ? 'PENDING' : (prev && (prev.status === 'READY' || prev.status === 'DELIVERED') ? prev.status : 'WIP'),
+    customerId: custId, customerName: cName, customerPhone: document.getElementById('jCPhone').value.trim(),
+    customerAddress: document.getElementById('jCAddr').value.trim(), customerDob: document.getElementById('jCDob').value,
+    carNo, make: document.getElementById('jMake').value.trim(), model: document.getElementById('jModel').value.trim(),
+    segment: document.getElementById('jSeg').value, fuelType: document.getElementById('jFuel').value,
+    colour: document.getElementById('jColour').value.trim(), fuelLevel: selectedFuel,
+    odometer: Number(document.getElementById('jKm').value) || 0,
+    checkItems: checks, complaints: comps, note: document.getElementById('jNote').value.trim(),
+    mechanics: mechs, schedDateTime: isLater ? document.getElementById('jSched').value : '',
+    parts: prev ? prev.parts : [], labour: prev ? prev.labour : [],
+    partsSub: prev ? prev.partsSub : 0, labourSub: prev ? prev.labourSub : 0,
+    commonDiscType: prev ? prev.commonDiscType : 'RS', commonDiscVal: prev ? prev.commonDiscVal : 0,
+    commonDiscAmt: prev ? prev.commonDiscAmt : 0, grandTotal: prev ? prev.grandTotal : 0,
+    paidTotal: prev ? prev.paidTotal : 0, balance: prev ? prev.balance : 0,
+    nextServKm: prev ? prev.nextServKm : '', nextServDate: prev ? prev.nextServDate : '',
+    stockDeducted: prev ? prev.stockDeducted : 'NO', updatedAt: new Date().toISOString()
+  };
+
+  if (prevIdx >= 0) DB.jobs[prevIdx] = doc; else DB.jobs.push(doc);
+  closeModal('jobModal');
+  renderAll();
+  enqueue('saveJobOrDoc', [doc]);
+  toast('Job Card ' + jobNo + ' saved.');
+  if (andPrintMech) printMechanicCopy(id);
+}
+
+function openStartWork(id) {
+  document.getElementById('swJobId').value = id;
+  document.getElementById('swMechChecks').innerHTML = DB.mechanics.length ? DB.mechanics.map(m =>
+    `<label class="chk-inline" style="background:#f8fafc;padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px;"><input type="checkbox" class="sw-m" value="${esc(m.name)}"> ${esc(m.name)}</label>`
+  ).join('') : '<span class="mut">No mechanics configured. Click below to start work directly.</span>';
+  openModal('startModal');
+}
+
+function confirmStartWork() {
+  const id = document.getElementById('swJobId').value;
+  const mechs = Array.from(document.querySelectorAll('.sw-m:checked')).map(c => c.value).join(', ');
+  const j = DB.jobs.find(x => x.id === id);
+  if (j) { j.status = 'WIP'; j.mechanics = mechs; j.updatedAt = new Date().toISOString(); }
+  closeModal('startModal');
+  renderAll();
+  enqueue('updateJobStatus', [id, 'WIP', mechs]);
+  toast('Moved to Work In Progress.');
+}
+
+function quickDeliver(id) {
+  const j = DB.jobs.find(x => x.id === id);
+  if (!j) return;
+  if (j.balance > 0 && !confirm('Pending balance of ' + fmt(j.balance) + ' will remain in Receivables. Mark as Delivered?')) return;
+  j.status = 'DELIVERED';
+  j.updatedAt = new Date().toISOString();
+  renderAll();
+  enqueue('updateJobStatus', [id, 'DELIVERED', j.mechanics || '']);
+  toast('Marked as Delivered.');
+}
+
+function removeJob(id) {
+  if (!confirm('Delete this Job Card / Invoice?')) return;
+  DB.jobs = DB.jobs.filter(x => x.id !== id);
+  renderAll();
+  enqueue('deleteJob', [id]);
+  toast('Record deleted.');
+}
+
+// ==================== BILLING MODAL (CLEAN CARD LINES + AUTO-ADD MASTERS) ====================
+function openBillModal(id, forceDocType) {
+  const j = id ? DB.jobs.find(x => x.id === id) : null;
+  const docType = j ? j.docType : (forceDocType || 'SALE');
+  document.getElementById('bId').value = j ? j.id : '';
+  document.getElementById('bDocType').value = docType;
+  document.getElementById('bJobNo').value = j ? j.jobNo : '';
+  document.getElementById('bDate').value = j ? j.date : todayStr();
+  document.getElementById('bCName').value = j ? j.customerName : (docType === 'SALE' ? 'Walk-in Customer' : '');
+  document.getElementById('bCPhone').value = j ? j.customerPhone : '';
+  document.getElementById('bCarNo').value = j ? j.carNo : '';
+  document.getElementById('bModel').value = j ? j.model : '';
+  document.getElementById('bSeg').value = j ? (j.segment || 'B') : 'B';
+  document.getElementById('bKm').value = j ? (j.odometer || '') : '';
+  document.getElementById('bComDiscVal').value = j ? (j.commonDiscVal || 0) : 0;
+  document.getElementById('bComDiscType').value = j ? (j.commonDiscType || 'RS') : 'RS';
+  document.getElementById('bNextKm').value = j ? (j.nextServKm || '') : '';
+  document.getElementById('bNextDate').value = j ? (j.nextServDate || '') : '';
+  document.getElementById('bPayCash').value = '';
+  document.getElementById('bPayUpi').value = '';
+  billCustId = j ? (j.customerId || '') : '';
+  billEarlierPaid = j ? (j.paidTotal || 0) : 0;
+  billParts = j && j.parts ? JSON.parse(JSON.stringify(j.parts)) : [];
+  billLabour = j && j.labour ? JSON.parse(JSON.stringify(j.labour)) : [];
+
+  document.getElementById('bStatus').value = j ? (j.status === 'WIP' ? 'READY' : j.status) : (docType === 'EST' ? 'ESTIMATE' : 'DELIVERED');
+  document.getElementById('bmTitle').textContent = docType === 'SALE' ? 'Counter Sale' : (docType === 'EST' ? 'Estimate' : 'Billing: ' + (j ? j.jobNo : ''));
+  document.getElementById('bLabourSec').classList.toggle('hidden', docType === 'SALE');
+  document.getElementById('btnEstToJob').classList.toggle('hidden', !(docType === 'EST' || (j && j.status === 'ESTIMATE')));
+
+  const compRef = document.getElementById('bCompRef');
+  if (j && j.complaints && j.complaints.length) {
+    compRef.innerHTML = '<b>Complaints:</b> ' + j.complaints.map(esc).join(' • ') + (j.note ? '<br><b>Note:</b> ' + esc(j.note) : '');
+    compRef.classList.remove('hidden');
+  } else compRef.classList.add('hidden');
+
+  renderBillLines();
+  openModal('billModal');
+}
+
+function searchBillCust() {
+  const q = document.getElementById('bCName').value.trim().toLowerCase();
+  const box = document.getElementById('acBillCust');
+  if (q.length < 2) { box.classList.add('hidden'); return; }
+  const hits = DB.customers.filter(c => (c.name + ' ' + c.phone).toLowerCase().indexOf(q) >= 0).slice(0, 6);
+  if (!hits.length) { box.classList.add('hidden'); return; }
+  box.innerHTML = hits.map(c => `<div class="ac-item" onclick="pickBillCust('${c.id}')"><b>${esc(c.name)}</b><span class="mut">${esc(c.phone)}</span></div>`).join('');
+  box.classList.remove('hidden');
+}
+
+function pickBillCust(id) {
+  const c = DB.customers.find(x => x.id === id);
+  if (!c) return;
+  billCustId = c.id;
+  document.getElementById('bCName').value = c.name;
+  document.getElementById('bCPhone').value = c.phone;
+  document.getElementById('acBillCust').classList.add('hidden');
+}
+
+function fillBillCar() {
+  const no = document.getElementById('bCarNo').value.trim().toUpperCase().replace(/\s+/g, '');
+  const v = DB.vehicles.find(x => x.carNo.toUpperCase() === no);
+  if (v) { document.getElementById('bModel').value = v.model; document.getElementById('bSeg').value = v.segment || 'B'; }
+}
+
+function autoDetectBillSeg() {
+  document.getElementById('bSeg').value = detectSegment('', document.getElementById('bModel').value);
+}
+
+function autoEnsurePartInInventory(name, rate, unit) {
+  const clean = String(name || '').trim();
+  if (!clean) return '';
+  const ex = DB.parts.find(p => p.name.toLowerCase().trim() === clean.toLowerCase());
+  if (ex) {
+    if (ex.salePrice <= 0 && rate > 0) { ex.salePrice = Number(rate); enqueue('savePart', [ex]); }
+    return ex.id;
+  }
+  const np = {
+    id: 'P' + Date.now() + '_' + Math.floor(Math.random() * 90 + 10),
+    name: clean, category: guessPartCategory(clean),
+    modelTag: document.getElementById('bModel').value.trim(),
+    salePrice: Number(rate) || 0, buyPrice: 0, stock: 0, minStock: 2, unit: unit || 'Pcs'
+  };
+  DB.parts.unshift(np);
+  enqueue('savePart', [np]);
+  toast('Added to Inventory: ' + clean);
+  return np.id;
+}
+
+function autoEnsureLabourInMaster(name, rate, seg) {
+  const clean = String(name || '').trim();
+  if (!clean) return '';
+  const ex = DB.labour.find(l => l.name.toLowerCase().trim() === clean.toLowerCase());
+  if (ex) {
+    const k = seg === 'A' ? 'rateA' : (seg === 'B' ? 'rateB' : (seg === 'C' ? 'rateC' : (seg === 'D' ? 'rateD' : 'rateLux')));
+    if ((Number(ex[k]) || 0) <= 0 && rate > 0) { ex[k] = Number(rate); enqueue('saveLabour', [ex]); }
+    return ex.id;
+  }
+  const r = Number(rate) || 0;
+  const nl = { id: 'L' + Date.now() + '_' + Math.floor(Math.random() * 90 + 10), name: clean, category: 'General', rateA: r, rateB: r, rateC: r, rateD: r, rateLux: r };
+  DB.labour.push(nl);
+  enqueue('saveLabour', [nl]);
+  toast('Added to Labour Master: ' + clean);
+  return nl.id;
+}
+
+function showPartAC() {
+  const q = document.getElementById('partSearchIn').value.trim();
+  const box = document.getElementById('partAC');
+  if (!q) { box.classList.add('hidden'); return; }
+  const boost = [document.getElementById('bModel').value];
+  const scored = DB.parts.map(p => ({ p, sc: katkaScore(q, p.name + ' ' + p.modelTag + ' ' + p.category, boost) }))
+    .filter(x => x.sc > 0).sort((a, b) => b.sc - a.sc).slice(0, 12);
+  if (!scored.length) { box.classList.add('hidden'); return; }
+  box.innerHTML = scored.map(({ p, sc }) => `
+    <div class="ac-item ${sc > 140 ? 'ac-match' : ''}" onclick="pickPartToBill('${p.id}')">
+      <div><b>${esc(p.name)}</b> <span class="mut">(${esc(p.category)} • Stock: ${p.stock})</span></div>
+      <b>${fmt(p.salePrice)}</b>
+    </div>`).join('');
+  box.classList.remove('hidden');
+}
+
+function pickPartToBill(id) {
+  const p = DB.parts.find(x => x.id === id);
+  if (!p) return;
+  const qty = Number(document.getElementById('partQtyIn').value) || 1;
+  billParts.push({ partId: p.id, name: p.name, qty, unit: p.unit || 'Pcs', rate: p.salePrice, discVal: 0, discType: 'RS' });
+  document.getElementById('partSearchIn').value = '';
+  document.getElementById('partQtyIn').value = '1';
+  document.getElementById('partRateIn').value = '';
+  document.getElementById('partAC').classList.add('hidden');
+  renderBillLines();
+}
+
+function addManualPart() {
+  const nm = document.getElementById('partSearchIn').value.trim();
+  if (!nm) return;
+  const qty = Number(document.getElementById('partQtyIn').value) || 1;
+  const rate = Number(document.getElementById('partRateIn').value) || 0;
+  const pid = autoEnsurePartInInventory(nm, rate, 'Pcs');
+  billParts.push({ partId: pid, name: nm, qty, unit: 'Pcs', rate, discVal: 0, discType: 'RS' });
+  document.getElementById('partSearchIn').value = '';
+  document.getElementById('partQtyIn').value = '1';
+  document.getElementById('partRateIn').value = '';
+  document.getElementById('partAC').classList.add('hidden');
+  renderBillLines();
+}
+
+function getSegRate(l, seg) {
+  if (seg === 'A') return l.rateA;
+  if (seg === 'B') return l.rateB;
+  if (seg === 'C') return l.rateC;
+  if (seg === 'D') return l.rateD;
+  return l.rateLux || l.rateD;
+}
+
+function showLabAC() {
+  const q = document.getElementById('labSearchIn').value.trim();
+  const box = document.getElementById('labAC');
+  if (!q) { box.classList.add('hidden'); return; }
+  const seg = document.getElementById('bSeg').value;
+  const scored = DB.labour.map(l => ({ l, sc: katkaScore(q, l.name + ' ' + l.category, []) }))
+    .filter(x => x.sc > 0).sort((a, b) => b.sc - a.sc).slice(0, 12);
+  if (!scored.length) { box.classList.add('hidden'); return; }
+  box.innerHTML = scored.map(({ l }) => `
+    <div class="ac-item" onclick="pickLabToBill('${l.id}')">
+      <div><b>${esc(l.name)}</b> <span class="mut">(${esc(l.category)} • Seg ${seg})</span></div>
+      <b>${fmt(getSegRate(l, seg))}</b>
+    </div>`).join('');
+  box.classList.remove('hidden');
+}
+
+function pickLabToBill(id) {
+  const l = DB.labour.find(x => x.id === id);
+  if (!l) return;
+  const rt = getSegRate(l, document.getElementById('bSeg').value);
+  billLabour.push({ labId: l.id, name: l.name, rate: rt, discVal: 0, discType: 'RS' });
+  document.getElementById('labSearchIn').value = '';
+  document.getElementById('labRateIn').value = '';
+  document.getElementById('labAC').classList.add('hidden');
+  renderBillLines();
+}
+
+function addManualLabour() {
+  const nm = document.getElementById('labSearchIn').value.trim();
+  if (!nm) return;
+  const rt = Number(document.getElementById('labRateIn').value) || 0;
+  const lid = autoEnsureLabourInMaster(nm, rt, document.getElementById('bSeg').value);
+  billLabour.push({ labId: lid, name: nm, rate: rt, discVal: 0, discType: 'RS' });
+  document.getElementById('labSearchIn').value = '';
+  document.getElementById('labRateIn').value = '';
+  document.getElementById('labAC').classList.add('hidden');
+  renderBillLines();
+}
+
+function renderBillLines() {
+  document.getElementById('bPartsList').innerHTML = billParts.length ? billParts.map((p, i) => {
+    const net = calcLineNet(p.qty, p.rate, p.discVal, p.discType);
+    return `<div class="line-card">
+      <div class="row" style="justify-content:space-between;">
+        <input value="${esc(p.name)}" onchange="billParts[${i}].name=this.value" style="flex:1;font-weight:700;">
+        <button class="btn btn-err btn-sm" onclick="billParts.splice(${i},1);renderBillLines()">Remove</button>
+      </div>
+      <div class="line-grid">
+        <div><label class="lbl">Qty</label><input type="number" step="0.5" value="${p.qty}" oninput="billParts[${i}].qty=Number(this.value)||0;recalcBill()"></div>
+        <div><label class="lbl">Rate (₹)</label><input type="number" value="${p.rate}" oninput="billParts[${i}].rate=Number(this.value)||0;recalcBill()"></div>
+        <div><label class="lbl">Discount</label>
+          <div class="row" style="gap:4px;flex-wrap:nowrap;">
+            <input type="number" value="${p.discVal || 0}" oninput="billParts[${i}].discVal=Number(this.value)||0;recalcBill()" style="min-width:0;flex:1;">
+            <select onchange="billParts[${i}].discType=this.value;recalcBill()" style="width:52px;padding:8px 4px;"><option value="RS" ${p.discType === 'RS' ? 'selected' : ''}>₹</option><option value="PCT" ${p.discType === 'PCT' ? 'selected' : ''}>%</option></select>
+          </div>
+        </div>
+        <div class="txt-r"><label class="lbl">Amount</label><div style="font-size:15px;font-weight:800;padding:7px 0;" id="pNet_${i}">${fmt(net)}</div></div>
+      </div>
+    </div>`;
+  }).join('') : '<div class="mut">No parts or oils added yet.</div>';
+
+  document.getElementById('bLabList').innerHTML = billLabour.length ? billLabour.map((l, i) => {
+    const net = calcLineNet(1, l.rate, l.discVal, l.discType);
+    return `<div class="line-card">
+      <div class="row" style="justify-content:space-between;">
+        <input value="${esc(l.name)}" onchange="billLabour[${i}].name=this.value" style="flex:1;font-weight:700;">
+        <button class="btn btn-err btn-sm" onclick="billLabour.splice(${i},1);renderBillLines()">Remove</button>
+      </div>
+      <div class="line-grid" style="grid-template-columns:repeat(3,1fr);">
+        <div><label class="lbl">Charge (₹)</label><input type="number" value="${l.rate}" oninput="billLabour[${i}].rate=Number(this.value)||0;recalcBill()"></div>
+        <div><label class="lbl">Discount</label>
+          <div class="row" style="gap:4px;flex-wrap:nowrap;">
+            <input type="number" value="${l.discVal || 0}" oninput="billLabour[${i}].discVal=Number(this.value)||0;recalcBill()" style="min-width:0;flex:1;">
+            <select onchange="billLabour[${i}].discType=this.value;recalcBill()" style="width:52px;padding:8px 4px;"><option value="RS" ${l.discType === 'RS' ? 'selected' : ''}>₹</option><option value="PCT" ${l.discType === 'PCT' ? 'selected' : ''}>%</option></select>
+          </div>
+        </div>
+        <div class="txt-r"><label class="lbl">Amount</label><div style="font-size:15px;font-weight:800;padding:7px 0;" id="lNet_${i}">${fmt(net)}</div></div>
+      </div>
+    </div>`;
+  }).join('') : '<div class="mut">No labour services added yet.</div>';
+
+  recalcBill();
+}
+
+function recalcBill() {
+  let pSub = 0, lSub = 0;
+  billParts.forEach((p, i) => {
+    const n = calcLineNet(p.qty, p.rate, p.discVal, p.discType); p.net = n; pSub += n;
+    const el = document.getElementById('pNet_' + i); if (el) el.textContent = fmt(n);
+  });
+  billLabour.forEach((l, i) => {
+    const n = calcLineNet(1, l.rate, l.discVal, l.discType); l.net = n; lSub += n;
+    const el = document.getElementById('lNet_' + i); if (el) el.textContent = fmt(n);
+  });
+  const sub = pSub + lSub;
+  const cVal = Number(document.getElementById('bComDiscVal').value) || 0;
+  const cType = document.getElementById('bComDiscType').value;
+  const cAmt = cType === 'PCT' ? Math.round(sub * cVal / 100) : cVal;
+  const grand = Math.max(0, Math.round(sub - cAmt));
+  const payNow = (Number(document.getElementById('bPayCash').value) || 0) + (Number(document.getElementById('bPayUpi').value) || 0);
+  const bal = Math.max(0, grand - billEarlierPaid - payNow);
+  document.getElementById('totParts').textContent = fmt(pSub);
+  document.getElementById('totLab').textContent = fmt(lSub);
+  document.getElementById('totGrand').textContent = fmt(grand);
+  document.getElementById('totEarlier').textContent = fmt(billEarlierPaid);
+  document.getElementById('totBal').textContent = fmt(bal);
+  return { pSub, lSub, cType, cVal, cAmt, grand, payNow, bal };
+}
+
+function saveBill(action) {
+  const seg = document.getElementById('bSeg').value;
+  billParts.forEach(p => {
+    if (p.name && !p.partId) p.partId = autoEnsurePartInInventory(p.name, p.rate, p.unit);
+    else if (p.partId && p.rate > 0) {
+      const mp = DB.parts.find(x => x.id === p.partId);
+      if (mp && mp.salePrice <= 0) { mp.salePrice = p.rate; enqueue('savePart', [mp]); }
+    }
+  });
+  billLabour.forEach(l => {
+    if (l.name && !l.labId) l.labId = autoEnsureLabourInMaster(l.name, l.rate, seg);
+  });
+
+  const totals = recalcBill();
+  const id = document.getElementById('bId').value || ('J' + Date.now());
+  const prevIdx = DB.jobs.findIndex(x => x.id === id);
+  const prev = prevIdx >= 0 ? DB.jobs[prevIdx] : null;
+  const dt = document.getElementById('bDocType').value;
+  let status = document.getElementById('bStatus').value;
+  if (action === 'ESTIMATE') status = prev && prev.docType === 'JOB' ? prev.status : 'ESTIMATE';
+  const jobNo = document.getElementById('bJobNo').value.trim() || (prev ? prev.jobNo : nextLocalJobNo(dt));
+  const bDate = document.getElementById('bDate').value || todayStr();
+
+  const ts = Date.now();
+  const newPays = [];
+  const cashNow = Number(document.getElementById('bPayCash').value) || 0;
+  const upiNow = Number(document.getElementById('bPayUpi').value) || 0;
+  if (cashNow > 0) newPays.push({ id: 'PAY' + ts + '_C', mode: 'Cash', amount: cashNow, date: todayStr() });
+  if (upiNow > 0) newPays.push({ id: 'PAY' + ts + '_U', mode: 'UPI', amount: upiNow, date: todayStr() });
+
+  const cName = document.getElementById('bCName').value.trim() || 'Walk-in Customer';
+  const cPhone = document.getElementById('bCPhone').value.trim();
+  const carNo = document.getElementById('bCarNo').value.trim().toUpperCase().replace(/\s+/g, '');
+  if (cName !== 'Walk-in Customer' || cPhone) billCustId = localUpsertCustomer({ id: billCustId, name: cName, phone: cPhone });
+  if (carNo) localUpsertVehicle({ carNo, model: document.getElementById('bModel').value.trim(), segment: seg, odometer: Number(document.getElementById('bKm').value) || 0, date: bDate }, billCustId);
+
+  const prevDeducted = prev ? (prev.stockDeducted || 'NO') : 'NO';
+  let stockDeducted = prevDeducted;
+  if ((dt === 'SALE' || status === 'READY' || status === 'DELIVERED') && prevDeducted !== 'YES') {
+    billParts.forEach(item => {
+      if (item.partId) {
+        const mp = DB.parts.find(x => x.id === item.partId);
+        if (mp) mp.stock = Math.max(0, (Number(mp.stock) || 0) - (Number(item.qty) || 0));
+      }
+    });
+    stockDeducted = 'YES';
+  }
+
+  newPays.forEach(np => {
+    DB.payments.push({ id: np.id, date: np.date, type: 'IN', refType: 'JOB', refId: id, partyName: cName, mode: np.mode, amount: np.amount, note: 'Against ' + jobNo });
+  });
+
+  const paidTotal = billEarlierPaid + totals.payNow;
+  const balance = Math.max(0, Math.round((totals.grand - paidTotal) * 100) / 100);
+
+  const payload = {
+    ...(prev || {}),
+    id, jobNo, docType: dt, date: bDate, status,
+    customerId: billCustId, customerName: cName, customerPhone: cPhone,
+    carNo, model: document.getElementById('bModel').value.trim(), segment: seg,
+    odometer: Number(document.getElementById('bKm').value) || 0,
+    parts: JSON.parse(JSON.stringify(billParts)),
+    labour: JSON.parse(JSON.stringify(billLabour)),
+    partsSub: totals.pSub, labourSub: totals.lSub,
+    commonDiscType: totals.cType, commonDiscVal: totals.cVal, commonDiscAmt: totals.cAmt,
+    grandTotal: totals.grand, paidTotal, balance,
+    nextServKm: document.getElementById('bNextKm').value.trim(),
+    nextServDate: document.getElementById('bNextDate').value,
+    stockDeducted, updatedAt: new Date().toISOString()
+  };
+
+  if (prevIdx >= 0) DB.jobs[prevIdx] = payload; else DB.jobs.push(payload);
+  closeModal('billModal');
+  renderAll();
+  enqueue('saveJobOrDoc', [{ ...payload, newPayments: newPays }]);
+  toast('Invoice ' + jobNo + ' saved.');
+
+  if (action === 'PREVIEW') printCustomerDoc(id, false);
+  else if (action === 'ESTIMATE') printCustomerDoc(id, true);
+}
+
+function convertEstToJob() {
+  document.getElementById('bDocType').value = 'JOB';
+  document.getElementById('bStatus').value = 'WIP';
+  saveBill(null);
+}
+
+// ==================== INVENTORY ====================
+function renderInventory() {
+  const q = (document.getElementById('invSearch').value || '').trim();
+  const lowOnly = document.getElementById('invLowOnly').checked;
+  let list = DB.parts.filter(p => !lowOnly || p.stock <= p.minStock);
+  if (q) list = list.map(p => ({ p, sc: katkaScore(q, p.name + ' ' + p.modelTag + ' ' + p.category, []) })).filter(x => x.sc > 0).sort((a, b) => b.sc - a.sc).map(x => x.p);
+
+  const totQty = DB.parts.reduce((s, p) => s + (Number(p.stock) || 0), 0);
+  const buyVal = DB.parts.reduce((s, p) => s + ((Number(p.stock) || 0) * (Number(p.buyPrice) || 0)), 0);
+  const saleVal = DB.parts.reduce((s, p) => s + ((Number(p.stock) || 0) * (Number(p.salePrice) || 0)), 0);
+  const lowCnt = DB.parts.filter(p => p.stock <= p.minStock).length;
+
+  document.getElementById('invStats').innerHTML = `
+    <div class="stat"><div class="stat-l">Total Items</div><div class="stat-v">${DB.parts.length}</div></div>
+    <div class="stat"><div class="stat-l">Stock Qty</div><div class="stat-v">${totQty}</div></div>
+    <div class="stat"><div class="stat-l">Purchase Value</div><div class="stat-v">${fmt(buyVal)}</div></div>
+    <div class="stat"><div class="stat-l">Sale Value</div><div class="stat-v" style="color:var(--ok)">${fmt(saleVal)}</div></div>
+    <div class="stat"><div class="stat-l">Low Stock</div><div class="stat-v" style="color:var(--err)">${lowCnt}</div></div>
+  `;
+
+  document.getElementById('invTable').innerHTML = list.length ? `<table>
+    <tr><th>Item</th><th>Category</th><th>Sale</th><th>Buy</th><th>Stock</th><th>Adjust</th><th>Actions</th></tr>
+    ${list.slice(0, 150).map(p => `<tr style="${p.stock <= p.minStock ? 'background:#fef2f2;' : ''}">
+      <td><b>${esc(p.name)}</b><br><span class="mut">${esc(p.modelTag)}</span></td>
+      <td>${esc(p.category)}</td><td><b>${fmt(p.salePrice)}</b></td><td class="mut">${fmt(p.buyPrice)}</td>
+      <td><b style="color:${p.stock <= p.minStock ? 'var(--err)' : 'var(--ok)'}">${p.stock} ${esc(p.unit)}</b></td>
+      <td><button class="btn btn-ok btn-sm" onclick="adjStock('${p.id}',1)">+1</button> <button class="btn btn-out btn-sm" onclick="adjStock('${p.id}',5)">+5</button> <button class="btn btn-out btn-sm" onclick="adjStock('${p.id}',-1)">-1</button></td>
+      <td><button class="btn btn-out btn-sm" onclick="editPart('${p.id}')">Edit</button> <button class="btn btn-err btn-sm" onclick="delPart('${p.id}')">Del</button></td>
+    </tr>`).join('')}
+  </table>` : '<div class="mut">No inventory items found.</div>';
+}
+
+function submitPart() {
+  const id = document.getElementById('pId').value || ('P' + Date.now());
+  const p = {
+    id, name: document.getElementById('pName').value.trim(), category: document.getElementById('pCat').value,
+    modelTag: document.getElementById('pTag').value.trim(), salePrice: Number(document.getElementById('pSale').value) || 0,
+    buyPrice: Number(document.getElementById('pBuy').value) || 0, stock: Number(document.getElementById('pStock').value) || 0,
+    minStock: Number(document.getElementById('pMin').value) || 2, unit: document.getElementById('pUnit').value
+  };
+  if (!p.name) return alert('Please enter item name.');
+  const idx = DB.parts.findIndex(x => x.id === id);
+  if (idx >= 0) DB.parts[idx] = p; else DB.parts.unshift(p);
+  resetPartForm();
+  renderInventory();
+  enqueue('savePart', [p]);
+  toast('Item saved.');
+}
+
+function editPart(id) {
+  const p = DB.parts.find(x => x.id === id);
+  if (!p) return;
+  document.getElementById('pId').value = p.id;
+  document.getElementById('pName').value = p.name;
+  document.getElementById('pCat').value = p.category;
+  document.getElementById('pTag').value = p.modelTag;
+  document.getElementById('pSale').value = p.salePrice;
+  document.getElementById('pBuy').value = p.buyPrice;
+  document.getElementById('pStock').value = p.stock;
+  document.getElementById('pMin').value = p.minStock;
+  document.getElementById('pUnit').value = p.unit;
+  document.getElementById('partFormHdr').textContent = 'Edit Inventory Item';
+  document.getElementById('pSaveBtn').textContent = 'Update Item';
+  document.getElementById('pCancelBtn').classList.remove('hidden');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function resetPartForm() {
+  ['pId','pName','pTag','pSale','pBuy','pStock'].forEach(i => document.getElementById(i).value = '');
+  document.getElementById('pMin').value = '2';
+  document.getElementById('partFormHdr').textContent = 'Add Inventory Item';
+  document.getElementById('pSaveBtn').textContent = '+ Save Item';
+  document.getElementById('pCancelBtn').classList.add('hidden');
+}
+
+function adjStock(id, d) {
+  const p = DB.parts.find(x => x.id === id);
+  if (p) p.stock = Math.max(0, (Number(p.stock) || 0) + d);
+  renderInventory();
+  enqueue('adjustPartStock', [id, d]);
+}
+
+function delPart(id) {
+  if (!confirm('Delete this inventory item?')) return;
+  DB.parts = DB.parts.filter(x => x.id !== id);
+  renderInventory();
+  enqueue('deletePart', [id]);
+}
+
+// ==================== PARTIES, DUES & ALL TRANSACTIONS ====================
+function renderKhataAll() {
+  renderParties();
+  renderDues();
+  renderAllTx();
+}
+
+function renderParties() {
+  const q = (document.getElementById('partySearch').value || '').trim().toLowerCase();
+  const list = DB.customers.filter(c => {
+    if (!q) return true;
+    const cars = DB.vehicles.filter(v => v.customerId === c.id).map(v => v.carNo + ' ' + v.model).join(' ');
+    return (c.name + ' ' + c.phone + ' ' + (c.address || '') + ' ' + cars).toLowerCase().indexOf(q) >= 0;
+  });
+  const box = document.getElementById('partiesTbl');
+  if (!list.length) { box.innerHTML = '<div class="mut">No customers found.</div>'; return; }
+  box.innerHTML = `<table>
+    <tr><th>Customer</th><th>Address / DOB</th><th>Vehicles</th><th>Total Sale</th><th>Balance</th><th>Action</th></tr>
+    ${list.map(c => {
+      const cars = DB.vehicles.filter(v => v.customerId === c.id);
+      const cJobs = DB.jobs.filter(j => j.customerId === c.id && j.docType !== 'EST' && j.status !== 'ESTIMATE');
+      const tot = cJobs.reduce((s, j) => s + (Number(j.grandTotal) || 0), 0);
+      const bal = cJobs.reduce((s, j) => s + (Number(j.balance) || 0), 0);
+      return `<tr>
+        <td><b>${esc(c.name)}</b><br><span class="mut">${esc(c.phone || '-')}</span></td>
+        <td>${esc(c.address || '-')}${c.dob ? '<br><span class="mut">DOB: ' + fmtDateIN(c.dob) + '</span>' : ''}</td>
+        <td>${cars.length ? cars.map(v => `<span class="chip" onclick="openVehModal('${esc(v.carNo)}')">${esc(v.carNo)} (${esc(v.model)})</span>`).join('') : '<span class="mut">-</span>'}</td>
+        <td><b>${fmt(tot)}</b> <span class="mut">(${cJobs.length})</span></td>
+        <td style="color:${bal > 0 ? 'var(--err)' : 'var(--ok)'}"><b>${fmt(bal)}</b></td>
+        <td><button class="btn btn-pri btn-sm" onclick="openPartyModal('${c.id}')">Edit</button></td>
+      </tr>`;
+    }).join('')}
+  </table>`;
+}
+
+function openPartyModal(id) {
+  const c = id ? DB.customers.find(x => x.id === id) : null;
+  document.getElementById('ptModalTitle').textContent = c ? 'Edit Party' : 'New Party';
+  document.getElementById('ptId').value = c ? c.id : '';
+  document.getElementById('ptName').value = c ? c.name : '';
+  document.getElementById('ptPhone').value = c ? c.phone : '';
+  document.getElementById('ptAddr').value = c ? (c.address || '') : '';
+  document.getElementById('ptDob').value = c ? (c.dob || '') : '';
+  openModal('partyModal');
+}
+
+function submitPartyEdit() {
+  const id = document.getElementById('ptId').value || ('C' + Date.now());
+  const name = document.getElementById('ptName').value.trim();
+  const phone = document.getElementById('ptPhone').value.trim().replace(/\D/g, '');
+  const address = document.getElementById('ptAddr').value.trim();
+  const dob = document.getElementById('ptDob').value;
+  if (!name) return alert('Please enter party name.');
+  const cust = { id, name, phone, address, dob };
+  localUpsertCustomer(cust);
+  DB.jobs.forEach(j => { if (j.customerId === id) { j.customerName = name; j.customerPhone = phone; } });
+  closeModal('partyModal');
+  renderAll();
+  enqueue('saveCustomer', [cust]);
+  toast('Party details updated.');
+}
+
+function openVehModal(carNo) {
+  const v = DB.vehicles.find(x => x.carNo.toUpperCase() === carNo.toUpperCase());
+  if (!v) return;
+  document.getElementById('vCustId').value = v.customerId || '';
+  document.getElementById('vCarNo').value = v.carNo;
+  document.getElementById('vMake').value = v.make || '';
+  document.getElementById('vModel').value = v.model || '';
+  document.getElementById('vSeg').value = v.segment || 'B';
+  document.getElementById('vFuel').value = v.fuelType || 'Petrol';
+  document.getElementById('vColour').value = v.colour || '';
+  openModal('vehModal');
+}
+
+function submitVehEdit() {
+  const veh = {
+    carNo: document.getElementById('vCarNo').value.trim().toUpperCase(),
+    customerId: document.getElementById('vCustId').value,
+    make: document.getElementById('vMake').value.trim(),
+    model: document.getElementById('vModel').value.trim(),
+    segment: document.getElementById('vSeg').value,
+    fuelType: document.getElementById('vFuel').value,
+    colour: document.getElementById('vColour').value.trim()
+  };
+  localUpsertVehicle(veh, veh.customerId);
+  closeModal('vehModal');
+  renderParties();
+  enqueue('saveVehicle', [veh]);
+  toast('Vehicle details updated.');
+}
+
+function renderDues() {
+  const recs = DB.jobs.filter(j => j.docType !== 'EST' && j.status !== 'ESTIMATE' && j.balance > 0);
+  document.getElementById('khataCustTbl').innerHTML = recs.length ? `<table>
+    <tr><th>Customer</th><th>Vehicle / Bill</th><th>Balance</th><th></th></tr>
+    ${recs.map(j => `<tr><td><b>${esc(j.customerName)}</b><br><span class="mut">${esc(j.customerPhone)}</span></td><td>${esc(j.carNo)} (${esc(j.jobNo)})</td><td style="color:var(--err)"><b>${fmt(j.balance)}</b></td><td><button class="btn btn-ok btn-sm" onclick="openPayModal('IN','${j.id}')">Collect</button></td></tr>`).join('')}
+  </table>` : '<div class="mut">No pending receivables.</div>';
+
+  const sups = getSupplierBalances();
+  document.getElementById('khataSupTbl').innerHTML = sups.length ? `<table>
+    <tr><th>Supplier</th><th>Total Bill</th><th>Paid</th><th>Due</th><th></th></tr>
+    ${sups.map(s => `<tr><td><b>${esc(s.name)}</b></td><td>${fmt(s.bills)}</td><td>${fmt(s.paid)}</td><td style="color:var(--warn)"><b>${fmt(s.bal)}</b></td><td><button class="btn btn-warn btn-sm" onclick="openPayModal('OUT','','${esc(s.name)}')">Pay</button></td></tr>`).join('')}
+  </table>` : '<div class="mut">No supplier entries.</div>';
+}
+
+function buildAllTransactions() {
+  const f = document.getElementById('txFrom').value || '2020-01-01';
+  const t = document.getElementById('txTo').value || '2035-12-31';
+  const tp = document.getElementById('txType').value;
+  const q = (document.getElementById('txSearch').value || '').trim().toLowerCase();
+  const list = [];
+
+  DB.jobs.forEach(j => {
+    if (j.docType === 'EST' || j.status === 'ESTIMATE' || !(Number(j.grandTotal) > 0)) return;
+    const kind = j.docType === 'SALE' ? 'SALE' : 'BILL';
+    list.push({ date: j.date, kind, label: kind === 'SALE' ? 'Counter Sale' : 'Service Bill', refNo: j.jobNo, party: j.customerName, sub: j.carNo || j.model, amount: Number(j.grandTotal) || 0, id: j.id, src: 'JOB' });
+  });
+  DB.payments.forEach(p => {
+    const kind = p.type === 'IN' ? 'IN' : 'OUT';
+    list.push({ date: p.date, kind, label: p.type === 'IN' ? 'Payment In' : ('Out (' + p.refType + ')'), refNo: p.mode, party: p.partyName, sub: p.note, amount: Number(p.amount) || 0, id: p.id, src: 'PAY' });
+  });
+  DB.supplierTx.filter(s => s.txType === 'BILL').forEach(s => {
+    list.push({ date: s.date, kind: 'SUP', label: 'Supplier Bill', refNo: 'Credit', party: s.supplierName, sub: s.note, amount: Number(s.amount) || 0, id: s.id, src: 'SUP' });
+  });
+
+  return list.filter(x => {
+    if (x.date < f || x.date > t) return false;
+    if (tp !== 'ALL' && x.kind !== tp) return false;
+    if (q && (x.party + ' ' + x.refNo + ' ' + x.sub + ' ' + x.label).toLowerCase().indexOf(q) < 0) return false;
+    return true;
+  }).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+}
+
+function renderAllTx() {
+  const list = buildAllTransactions();
+  const totBill = list.filter(x => x.kind === 'BILL' || x.kind === 'SALE').reduce((s, x) => s + x.amount, 0);
+  const totIn = list.filter(x => x.kind === 'IN').reduce((s, x) => s + x.amount, 0);
+  const totOut = list.filter(x => x.kind === 'OUT').reduce((s, x) => s + x.amount, 0);
+  const totSup = list.filter(x => x.kind === 'SUP').reduce((s, x) => s + x.amount, 0);
+
+  document.getElementById('txSummary').innerHTML = `
+    <span>Entries: <b>${list.length}</b></span>
+    <span>Billed: <b style="color:var(--pri)">${fmt(totBill)}</b></span>
+    <span>Inflow: <b style="color:var(--ok)">${fmt(totIn)}</b></span>
+    <span>Outflow: <b style="color:var(--err)">${fmt(totOut)}</b></span>
+    <span>Supplier Credit: <b style="color:var(--warn)">${fmt(totSup)}</b></span>
+  `;
+
+  const badgeCls = k => k === 'IN' ? 'b-ok' : (k === 'OUT' ? 'b-err' : (k === 'SUP' ? 'b-warn' : 'b-pri'));
+  document.getElementById('allTxTbl').innerHTML = list.length ? `<table>
+    <tr><th>Date</th><th>Type</th><th>Ref / Mode</th><th>Party</th><th>Details</th><th class="txt-r">Amount</th><th>Actions</th></tr>
+    ${list.slice(0, 250).map(x => `<tr>
+      <td>${esc(fmtDateIN(x.date))}</td>
+      <td><span class="badge ${badgeCls(x.kind)}">${esc(x.label)}</span></td>
+      <td><b>${esc(x.refNo)}</b></td>
+      <td><b>${esc(x.party)}</b></td>
+      <td class="mut">${esc(x.sub || '-')}</td>
+      <td class="txt-r"><b>${fmt(x.amount)}</b></td>
+      <td>
+        ${x.src === 'JOB' ? `<button class="btn btn-ok btn-sm" onclick="shareJobBillImage('${x.id}')">Share</button> <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${x.id}')">Print</button> <button class="btn btn-out btn-sm" onclick="openBillModal('${x.id}')">Open</button>` : ''}
+        ${x.src === 'PAY' ? `<button class="btn btn-err btn-sm" onclick="delPay('${x.id}')">Del</button>` : ''}
+        ${x.src === 'SUP' ? `<button class="btn btn-err btn-sm" onclick="delSupTx('${x.id}')">Del</button>` : ''}
+      </td>
+    </tr>`).join('')}
+  </table>` : '<div class="mut">No transactions match this filter.</div>';
+}
+
+function exportAllTxCSV() {
+  const list = buildAllTransactions();
+  let csv = 'Date,Type,RefOrMode,Party,Details,Amount\n';
+  list.forEach(x => { csv += `${x.date},"${x.label}","${x.refNo}","${(x.party || '').replace(/"/g, '""')}","${(x.sub || '').replace(/"/g, '""')}",${x.amount}\n`; });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+  a.download = 'All_Transactions_' + todayStr() + '.csv';
+  a.click();
+}
+
+function delSupTx(id) {
+  if (!confirm('Delete this supplier bill entry?')) return;
+  DB.supplierTx = DB.supplierTx.filter(x => x.id !== id);
+  renderAll();
+  enqueue('deleteSupplierTx', [id]);
+}
+
+// ==================== PAYMENTS & SUPPLIER BILLS ====================
+function openPayModal(type, jobId, supName) {
+  document.getElementById('pmType').value = type;
+  document.getElementById('pmDate').value = todayStr();
+  document.getElementById('pmTitle').textContent = type === 'IN' ? 'Payment In (Customer)' : 'Payment Out / Expense';
+  document.getElementById('pmRefTypeWrap').classList.toggle('hidden', type === 'IN');
+  document.getElementById('pmJobWrap').classList.toggle('hidden', type === 'OUT');
+  document.getElementById('pmParty').value = supName || '';
+  document.getElementById('pmAmt').value = '';
+  document.getElementById('pmNote').value = '';
+  if (type === 'IN') {
+    const openJobs = DB.jobs.filter(j => j.docType !== 'EST' && (j.balance > 0 || j.status === 'WIP' || j.status === 'PENDING' || j.status === 'READY'));
+    document.getElementById('pmJobSel').innerHTML = '<option value="">-- Direct / Select Job Card --</option>' + openJobs.map(j =>
+      `<option value="${j.id}">${esc(j.jobNo)} | ${esc(j.carNo)} - ${esc(j.customerName)} (Due: ${fmt(j.balance)})</option>`
+    ).join('');
+    if (jobId) { document.getElementById('pmJobSel').value = jobId; onPayJobChange(); }
+  } else {
+    document.getElementById('pmRefType').value = 'SUPPLIER';
+    togglePayOutFields();
+  }
+  openModal('payModal');
+}
+
+function onPayJobChange() {
+  const j = DB.jobs.find(x => x.id === document.getElementById('pmJobSel').value);
+  if (j) { document.getElementById('pmParty').value = j.customerName; if (j.balance > 0) document.getElementById('pmAmt').value = j.balance; }
+}
+
+function togglePayOutFields() {
+  const isSup = document.getElementById('pmRefType').value === 'SUPPLIER';
+  document.getElementById('pmPartyLbl').textContent = isSup ? 'Supplier Name *' : 'Expense Title (Rent / Tea / Utility) *';
+  document.getElementById('pmSupPhoneWrap').classList.toggle('hidden', !isSup);
+}
+
+function submitPayment() {
+  const type = document.getElementById('pmType').value;
+  const party = document.getElementById('pmParty').value.trim();
+  const amt = Number(document.getElementById('pmAmt').value) || 0;
+  if (!party || amt <= 0) return alert('Please enter Party Name and Amount.');
+  const refType = type === 'IN' ? 'JOB' : document.getElementById('pmRefType').value;
+  const refId = type === 'IN' ? document.getElementById('pmJobSel').value : '';
+  const dt = document.getElementById('pmDate').value || todayStr();
+  const mode = document.getElementById('pmMode').value;
+  const note = document.getElementById('pmNote').value.trim();
+  const phone = document.getElementById('pmSupPhone').value.trim();
+  const pid = 'PAY' + Date.now();
+  const payload = { id: pid, date: dt, type, refType, refId, partyName: party, phone, mode, amount: amt, note };
+  DB.payments.push(payload);
+  if (type === 'IN' && refId) {
+    const j = DB.jobs.find(x => x.id === refId);
+    if (j) { j.paidTotal = (Number(j.paidTotal) || 0) + amt; j.balance = Math.max(0, Math.round((j.grandTotal - j.paidTotal) * 100) / 100); }
+  }
+  if (type === 'OUT' && refType === 'SUPPLIER') {
+    DB.supplierTx.push({ id: 'STX_' + pid, date: dt, supplierName: party, phone, txType: 'PAY', amount: amt, mode, note });
+  }
+  closeModal('payModal');
+  renderAll();
+  enqueue('addPayment', [payload]);
+  toast('Payment saved.');
+}
+
+function delPay(id) {
+  if (!confirm('Delete this payment entry?')) return;
+  const p = DB.payments.find(x => x.id === id);
+  DB.payments = DB.payments.filter(x => x.id !== id);
+  if (p && p.type === 'IN' && p.refId) {
+    const j = DB.jobs.find(x => x.id === p.refId);
+    if (j) { j.paidTotal = Math.max(0, (Number(j.paidTotal) || 0) - (Number(p.amount) || 0)); j.balance = Math.max(0, j.grandTotal - j.paidTotal); }
+  }
+  renderAll();
+  enqueue('deletePayment', [id]);
+}
+
+function openSupBillModal() {
+  document.getElementById('sbDate').value = todayStr();
+  ['sbName','sbPhone','sbAmt','sbNote'].forEach(i => document.getElementById(i).value = '');
+  const names = [...new Set(DB.supplierTx.map(t => t.supplierName))];
+  document.getElementById('supNamesList').innerHTML = names.map(n => `<option value="${esc(n)}">`).join('');
+  openModal('supModal');
+}
+
+function submitSupBill() {
+  const nm = document.getElementById('sbName').value.trim();
+  const amt = Number(document.getElementById('sbAmt').value) || 0;
+  if (!nm || amt <= 0) return alert('Please enter Supplier Name and Amount.');
+  const obj = { id: 'STX' + Date.now(), date: document.getElementById('sbDate').value, supplierName: nm, phone: document.getElementById('sbPhone').value.trim(), amount: amt, note: document.getElementById('sbNote').value.trim() };
+  DB.supplierTx.push({ ...obj, txType: 'BILL', mode: 'Credit' });
+  closeModal('supModal');
+  renderAll();
+  enqueue('addSupplierBill', [obj]);
+  toast('Supplier bill added.');
+}
+
+// ==================== REPORTS ====================
+function setRepRange(kind, skipRender) {
+  const d = new Date();
+  let f = todayStr(), t = todayStr();
+  if (kind === 'month') f = todayStr().slice(0, 7) + '-01';
+  else if (kind === 'lastmonth') {
+    const ld = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+    const ed = new Date(d.getFullYear(), d.getMonth(), 0);
+    f = ld.getFullYear() + '-' + String(ld.getMonth() + 1).padStart(2, '0') + '-01';
+    t = ed.getFullYear() + '-' + String(ed.getMonth() + 1).padStart(2, '0') + '-' + String(ed.getDate()).padStart(2, '0');
+  } else if (kind === 'all') { f = '2020-01-01'; t = '2035-12-31'; }
+  document.getElementById('repFrom').value = f;
+  document.getElementById('repTo').value = t;
+  if (!skipRender) renderReports();
+}
+
+function setRepTab(t) {
+  repTab = t;
+  ['analysis', 'allsales', 'party', 'mech', 'due'].forEach(x => document.getElementById('rt-' + x).classList.toggle('active', x === t));
+  renderReports();
+}
+
+function getFilteredSales() {
+  const f = document.getElementById('repFrom').value || '2020-01-01';
+  const t = document.getElementById('repTo').value || '2035-12-31';
+  return DB.jobs.filter(j => j.docType !== 'EST' && j.status !== 'ESTIMATE' && j.grandTotal > 0 && j.date >= f && j.date <= t);
+}
+
+function renderReports() {
+  const f = document.getElementById('repFrom').value || '2020-01-01';
+  const t = document.getElementById('repTo').value || '2035-12-31';
+  const sales = getFilteredSales();
+  const pays = DB.payments.filter(p => p.date >= f && p.date <= t);
+  const totSales = sales.reduce((s, j) => s + (Number(j.grandTotal) || 0), 0);
+  const totParts = sales.reduce((s, j) => s + (Number(j.partsSub) || 0), 0);
+  const totLab = sales.reduce((s, j) => s + (Number(j.labourSub) || 0), 0);
+  const totIn = pays.filter(p => p.type === 'IN').reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const totOut = pays.filter(p => p.type === 'OUT').reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const cashIn = pays.filter(p => p.type === 'IN' && p.mode === 'Cash').reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const upiIn = pays.filter(p => p.type === 'IN' && p.mode !== 'Cash').reduce((s, p) => s + (Number(p.amount) || 0), 0);
+
+  document.getElementById('repKpis').innerHTML = `
+    <div class="stat"><div class="stat-l">Total Billed (${sales.length})</div><div class="stat-v" style="color:var(--pri)">${fmt(totSales)}</div></div>
+    <div class="stat"><div class="stat-l">Parts Revenue</div><div class="stat-v">${fmt(totParts)}</div></div>
+    <div class="stat"><div class="stat-l">Labour Revenue</div><div class="stat-v" style="color:#6d28d9">${fmt(totLab)}</div></div>
+    <div class="stat"><div class="stat-l">Total Inflow</div><div class="stat-v" style="color:var(--ok)">${fmt(totIn)}</div></div>
+    <div class="stat"><div class="stat-l">Total Outflow</div><div class="stat-v" style="color:var(--err)">${fmt(totOut)}</div></div>
+    <div class="stat"><div class="stat-l">Net Cashflow</div><div class="stat-v" style="color:${totIn - totOut >= 0 ? 'var(--ok)' : 'var(--err)'}">${fmt(totIn - totOut)}</div></div>
+  `;
+
+  const box = document.getElementById('repContent');
+  if (repTab === 'analysis') {
+    const pPct = totSales ? Math.round(totParts * 100 / totSales) : 0;
+    const lPct = totSales ? Math.round(totLab * 100 / totSales) : 0;
+    const cPct = totIn ? Math.round(cashIn * 100 / totIn) : 0;
+    const uPct = totIn ? Math.round(upiIn * 100 / totIn) : 0;
+    const pMap = {}, lMap = {};
+    sales.forEach(j => {
+      (j.parts || []).forEach(p => { pMap[p.name] = (pMap[p.name] || 0) + (Number(p.net) || 0); });
+      (j.labour || []).forEach(l => { lMap[l.name] = (lMap[l.name] || 0) + (Number(l.net) || 0); });
+    });
+    const topP = Object.entries(pMap).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const topL = Object.entries(lMap).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    box.innerHTML = `<div class="grid-2">
+      <div class="card"><div class="card-hdr"><h3>Revenue &amp; Collection Split</h3></div>
+        <div style="margin-bottom:10px;">Parts &amp; Oils: <b>${fmt(totParts)} (${pPct}%)</b><div class="bar-bg"><div class="bar-fill" style="width:${pPct}%"></div></div></div>
+        <div style="margin-bottom:10px;">Labour: <b>${fmt(totLab)} (${lPct}%)</b><div class="bar-bg"><div class="bar-fill" style="width:${lPct}%;background:#6d28d9"></div></div></div>
+        <div style="margin-bottom:10px;">Cash In: <b>${fmt(cashIn)} (${cPct}%)</b><div class="bar-bg"><div class="bar-fill" style="width:${cPct}%;background:#15803d"></div></div></div>
+        <div>UPI / Bank In: <b>${fmt(upiIn)} (${uPct}%)</b><div class="bar-bg"><div class="bar-fill" style="width:${uPct}%;background:#0369a1"></div></div></div>
+      </div>
+      <div class="card"><div class="card-hdr"><h3>Top Selling Parts</h3></div>${topP.length ? `<table><tr><th>Item</th><th class="txt-r">Revenue</th></tr>${topP.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="txt-r"><b>${fmt(v)}</b></td></tr>`).join('')}</table>` : '<div class="mut">No data.</div>'}</div>
+    </div>
+    <div class="card"><div class="card-hdr"><h3>Top Labour Services</h3></div>${topL.length ? `<table><tr><th>Service</th><th class="txt-r">Revenue</th></tr>${topL.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="txt-r"><b>${fmt(v)}</b></td></tr>`).join('')}</table>` : '<div class="mut">No data.</div>'}</div>`;
+  } else if (repTab === 'allsales') {
+    box.innerHTML = `<div class="card"><div class="tbl-wrap"><table>
+      <tr><th>Date</th><th>Bill No</th><th>Type</th><th>Customer</th><th>Vehicle</th><th>Parts</th><th>Labour</th><th>Total</th><th>Paid</th><th>Due</th><th></th></tr>
+      ${sales.sort((a, b) => (b.date || '').localeCompare(a.date || '')).map(j => `<tr>
+        <td>${esc(fmtDateIN(j.date))}</td><td><b>${esc(j.jobNo)}</b></td><td>${esc(j.docType)}</td>
+        <td>${esc(j.customerName)}</td><td>${esc(j.carNo)}</td><td>${j.partsSub}</td><td>${j.labourSub}</td>
+        <td><b>${fmt(j.grandTotal)}</b></td><td style="color:var(--ok)">${j.paidTotal}</td><td style="color:var(--err)">${j.balance}</td>
+        <td><button class="btn btn-ok btn-sm" onclick="shareJobBillImage('${j.id}')">Share</button> <button class="btn btn-out btn-sm" onclick="printCustomerDoc('${j.id}')">Print</button></td>
+      </tr>`).join('')}
+    </table></div></div>`;
+  } else if (repTab === 'party') {
+    const pMap = {};
+    sales.forEach(j => {
+      const k = (j.customerName || 'Walk-in') + '|' + (j.customerPhone || '');
+      if (!pMap[k]) pMap[k] = { id: j.customerId, name: j.customerName, phone: j.customerPhone, bills: 0, total: 0, paid: 0, bal: 0, cars: new Set(), lastJobId: j.id };
+      pMap[k].bills++; pMap[k].total += j.grandTotal; pMap[k].paid += j.paidTotal; pMap[k].bal += j.balance;
+      if (j.carNo) pMap[k].cars.add(j.carNo);
+    });
+    const arr = Object.values(pMap).sort((a, b) => b.total - a.total);
+    box.innerHTML = `<div class="card"><div class="tbl-wrap"><table>
+      <tr><th>Customer</th><th>Vehicles</th><th>Bills</th><th>Total Sale</th><th>Paid</th><th>Balance</th><th>Actions</th></tr>
+      ${arr.map(x => `<tr>
+        <td><b>${esc(x.name)}</b><br><span class="mut">${esc(x.phone)}</span></td><td>${[...x.cars].join(', ') || '-'}</td><td>${x.bills}</td>
+        <td><b>${fmt(x.total)}</b></td><td style="color:var(--ok)">${fmt(x.paid)}</td><td style="color:var(--err)"><b>${fmt(x.bal)}</b></td>
+        <td>${x.id ? `<button class="btn btn-out btn-sm" onclick="openPartyModal('${x.id}')">Edit</button>` : ''} ${x.bal > 0 ? `<button class="btn btn-ok btn-sm" onclick="waReminder('${x.lastJobId}','BAL')">WA</button>` : ''}</td>
+      </tr>`).join('')}
+    </table></div></div>`;
+  } else if (repTab === 'mech') {
+    const mMap = {};
+    sales.forEach(j => {
+      const ms = (j.mechanics || 'Unassigned').split(',').map(x => x.trim()).filter(Boolean);
+      ms.forEach(m => {
+        if (!mMap[m]) mMap[m] = { name: m, cars: 0, labour: 0, total: 0 };
+        mMap[m].cars++; mMap[m].labour += Math.round((j.labourSub || 0) / ms.length); mMap[m].total += Math.round((j.grandTotal || 0) / ms.length);
+      });
+    });
+    const arr = Object.values(mMap).sort((a, b) => b.labour - a.labour);
+    box.innerHTML = `<div class="card"><div class="tbl-wrap"><table>
+      <tr><th>Mechanic</th><th>Jobs</th><th>Labour Revenue</th><th>Total Billed</th></tr>
+      ${arr.map(m => `<tr><td><b>${esc(m.name)}</b></td><td>${m.cars}</td><td><b>${fmt(m.labour)}</b></td><td>${fmt(m.total)}</td></tr>`).join('')}
+    </table></div></div>`;
+  } else {
+    const limit = new Date(); limit.setDate(limit.getDate() + 15);
+    const dueList = DB.jobs.filter(j => j.nextServDate && new Date(j.nextServDate) <= limit).sort((a, b) => a.nextServDate.localeCompare(b.nextServDate));
+    box.innerHTML = `<div class="card"><div class="card-hdr"><h3>Upcoming Service Due (Next 15 Days)</h3></div>${dueList.length ? `<div class="tbl-wrap"><table>
+      <tr><th>Due Date</th><th>Next KM</th><th>Vehicle</th><th>Customer</th><th></th></tr>
+      ${dueList.map(j => `<tr><td><b>${esc(fmtDateIN(j.nextServDate))}</b></td><td>${esc(j.nextServKm || '-')}</td><td>${esc(j.carNo)} (${esc(j.model)})</td><td>${esc(j.customerName)} (${esc(j.customerPhone)})</td><td><button class="btn btn-ok btn-sm" onclick="waReminder('${j.id}','DUE')">WA Remind</button></td></tr>`).join('')}
+    </table></div>` : '<div class="mut">No vehicles due for service in the next 15 days.</div>'}</div>`;
+  }
+}
+
+function exportSalesCSV() {
+  const sales = getFilteredSales();
+  let csv = 'Date,BillNo,Type,Customer,Phone,CarNo,Model,PartsSub,LabourSub,Discount,GrandTotal,Paid,Balance,Status\n';
+  sales.forEach(j => {
+    csv += `${j.date},"${j.jobNo}",${j.docType},"${(j.customerName || '').replace(/"/g, '""')}","${j.customerPhone}","${j.carNo}","${j.model}",${j.partsSub},${j.labourSub},${j.commonDiscAmt},${j.grandTotal},${j.paidTotal},${j.balance},${j.status}\n`;
+  });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+  a.download = 'Workshop_Sales_' + todayStr() + '.csv';
+  a.click();
+}
+
+// ==================== SETTINGS, LABOUR, MECHANICS & CSV IMPORT ====================
+function setMasterTab(t) {
+  ['print', 'labour', 'import', 'mech'].forEach(x => {
+    document.getElementById('m-' + x).classList.toggle('hidden', x !== t);
+    document.getElementById('mt-' + x).classList.toggle('active', x === t);
+  });
+}
+
+function fillSettingsUI() {
+  const s = DB.settings || {};
+  document.getElementById('sCompName').value = s.companyName || '';
+  document.getElementById('sTagline').value = s.tagline || '';
+  document.getElementById('sPhone').value = s.phone || '';
+  document.getElementById('sUpi').value = s.upiId || '';
+  document.getElementById('sEmail').value = s.email || '';
+  document.getElementById('sPrefix').value = s.jobPrefix || 'JC';
+  document.getElementById('sSyncSec').value = s.syncSec !== undefined ? s.syncSec : '30';
+  document.getElementById('sAddr').value = s.address || '';
+  document.getElementById('sPaper').value = s.paperSize || 'A4';
+  document.getElementById('sColor').value = s.accentColor || '#7c6a1f';
+  document.getElementById('sFont').value = s.fontSize || '12.5';
+  document.getElementById('sShowLogo').checked = s.showLogo !== 'false';
+  document.getElementById('sShowSignImg').checked = s.showSignImg !== 'false';
+  document.getElementById('sShowCar').checked = s.showCarBox !== 'false';
+  document.getElementById('sShowPDisc').checked = s.showPartDisc !== 'false';
+  document.getElementById('sShowTerms').checked = s.showTerms !== 'false';
+  document.getElementById('sShowSign').checked = s.showSign !== 'false';
+  document.getElementById('sShowUpi').checked = s.showUpi !== 'false';
+  document.getElementById('sShowNext').checked = s.showNextServ !== 'false';
+  document.getElementById('sTerms').value = s.terms || '';
+  document.getElementById('sCompList').value = s.commonComplaints || '';
+  document.getElementById('sApiUrl').value = getApiUrl();
+
+  if (s.logoData) {
+    document.getElementById('logoPrev').src = s.logoData;
+    document.getElementById('logoPrev').classList.remove('hidden');
+    document.getElementById('logoClrBtn').classList.remove('hidden');
+    document.getElementById('logoInfo').textContent = Math.round(s.logoData.length / 1024) + ' KB saved';
+  }
+  if (s.signData) {
+    document.getElementById('signPrev').src = s.signData;
+    document.getElementById('signPrev').classList.remove('hidden');
+    document.getElementById('signClrBtn').classList.remove('hidden');
+    document.getElementById('signInfo').textContent = Math.round(s.signData.length / 1024) + ' KB saved';
+  }
+}
+
+function saveAllSettings() {
+  const up = {
+    companyName: document.getElementById('sCompName').value.trim(),
+    tagline: document.getElementById('sTagline').value.trim(),
+    phone: document.getElementById('sPhone').value.trim(),
+    upiId: document.getElementById('sUpi').value.trim(),
+    email: document.getElementById('sEmail').value.trim(),
+    jobPrefix: document.getElementById('sPrefix').value.trim() || 'JC',
+    syncSec: document.getElementById('sSyncSec').value,
+    address: document.getElementById('sAddr').value.trim(),
+    logoData: DB.settings.logoData || '',
+    signData: DB.settings.signData || '',
+    paperSize: document.getElementById('sPaper').value,
+    accentColor: document.getElementById('sColor').value,
+    fontSize: document.getElementById('sFont').value,
+    showLogo: String(document.getElementById('sShowLogo').checked),
+    showSignImg: String(document.getElementById('sShowSignImg').checked),
+    showCarBox: String(document.getElementById('sShowCar').checked),
+    showPartDisc: String(document.getElementById('sShowPDisc').checked),
+    showTerms: String(document.getElementById('sShowTerms').checked),
+    showSign: String(document.getElementById('sShowSign').checked),
+    showUpi: String(document.getElementById('sShowUpi').checked),
+    showNextServ: String(document.getElementById('sShowNext').checked),
+    terms: document.getElementById('sTerms').value,
+    commonComplaints: document.getElementById('sCompList').value
+  };
+  DB.settings = Object.assign(DB.settings, up);
+  document.getElementById('sideBrand').textContent = up.companyName || 'Workshop Pro';
+  startSyncTimer();
+  enqueue('saveSettings', [up]);
+  syncNow(true);
+  toast('Settings saved.');
+}
+
+function updateApiUrl() {
+  const u = document.getElementById('sApiUrl').value.trim();
+  if (!u || !u.startsWith('https://script.google.com/')) return alert('Please enter a valid Google Apps Script /exec URL.');
+  setApiUrl(u);
+  document.getElementById('apiUrlInp').value = u;
+  toast('API URL updated. Syncing...');
+  syncNow(false);
+}
+
+function renderLabourMaster() {
+  const q = (document.getElementById('labSearch').value || '').trim();
+  const list = q ? DB.labour.filter(l => katkaScore(q, l.name + ' ' + l.category, []) > 0) : DB.labour;
+  document.getElementById('labTable').innerHTML = list.length ? `<table>
+    <tr><th>Service</th><th>Category</th><th>Seg A</th><th>Seg B</th><th>Seg C</th><th>Seg D</th><th>Lux</th><th></th></tr>
+    ${list.map(l => `<tr><td><b>${esc(l.name)}</b></td><td>${esc(l.category)}</td><td>${l.rateA}</td><td>${l.rateB}</td><td>${l.rateC}</td><td>${l.rateD}</td><td>${l.rateLux}</td>
+    <td><button class="btn btn-out btn-sm" onclick="editLab('${l.id}')">Edit</button> <button class="btn btn-err btn-sm" onclick="delLab('${l.id}')">Del</button></td></tr>`).join('')}
+  </table>` : '<div class="mut">No labour rates configured.</div>';
+}
+
+function submitLabour() {
+  const id = document.getElementById('lId').value || ('L' + Date.now());
+  const l = {
+    id, name: document.getElementById('lName').value.trim(), category: document.getElementById('lCat').value.trim() || 'General',
+    rateA: Number(document.getElementById('lA').value) || 0, rateB: Number(document.getElementById('lB').value) || 0,
+    rateC: Number(document.getElementById('lC').value) || 0, rateD: Number(document.getElementById('lD').value) || 0,
+    rateLux: Number(document.getElementById('lLux').value) || 0
+  };
+  if (!l.name) return alert('Please enter service name.');
+  const idx = DB.labour.findIndex(x => x.id === id);
+  if (idx >= 0) DB.labour[idx] = l; else DB.labour.push(l);
+  resetLabourForm();
+  renderLabourMaster();
+  enqueue('saveLabour', [l]);
+  toast('Labour rate saved.');
+}
+
+function editLab(id) {
+  const l = DB.labour.find(x => x.id === id);
+  if (!l) return;
+  document.getElementById('lId').value = l.id;
+  document.getElementById('lName').value = l.name;
+  document.getElementById('lCat').value = l.category;
+  document.getElementById('lA').value = l.rateA;
+  document.getElementById('lB').value = l.rateB;
+  document.getElementById('lC').value = l.rateC;
+  document.getElementById('lD').value = l.rateD;
+  document.getElementById('lLux').value = l.rateLux;
+}
+
+function resetLabourForm() {
+  ['lId','lName','lCat','lA','lB','lC','lD','lLux'].forEach(i => document.getElementById(i).value = '');
+}
+
+function delLab(id) {
+  if (!confirm('Delete this labour rate?')) return;
+  DB.labour = DB.labour.filter(x => x.id !== id);
+  renderLabourMaster();
+  enqueue('deleteLabour', [id]);
+}
+
+function renderMechanics() {
+  document.getElementById('mechTable').innerHTML = DB.mechanics.length ? `<table>
+    <tr><th>Name</th><th>Phone</th><th>Speciality</th><th></th></tr>
+    ${DB.mechanics.map(m => `<tr><td><b>${esc(m.name)}</b></td><td>${esc(m.phone)}</td><td>${esc(m.role)}</td><td><button class="btn btn-err btn-sm" onclick="delMech('${m.id}')">Del</button></td></tr>`).join('')}
+  </table>` : '<div class="mut">No mechanics added yet.</div>';
+}
+
+function submitMech() {
+  const nm = document.getElementById('mName').value.trim();
+  if (!nm) return alert('Please enter mechanic name.');
+  const obj = { id: 'M' + Date.now(), name: nm, phone: document.getElementById('mPhone').value.trim(), role: document.getElementById('mRole').value.trim() };
+  DB.mechanics.push(obj);
+  ['mName','mPhone','mRole'].forEach(i => document.getElementById(i).value = '');
+  renderMechanics();
+  enqueue('saveMechanic', [obj]);
+  toast('Mechanic added.');
+}
+
+function delMech(id) {
+  if (!confirm('Delete this mechanic?')) return;
+  DB.mechanics = DB.mechanics.filter(x => x.id !== id);
+  renderMechanics();
+  enqueue('deleteMechanic', [id]);
+}
+
+async function doChangePin() {
+  const o = document.getElementById('oldPin').value.trim();
+  const n = document.getElementById('newPin').value.trim();
+  if (!o || !n) return alert('Enter both Current PIN and New PIN.');
+  try {
+    await apiPost({ action: 'changePin', oldPin: o, newPin: n });
+    PIN = n;
+    try { sessionStorage.setItem('wp7_pin', n); localStorage.setItem(PIN_HASH_KEY, quickPinHash(n)); } catch (e) {}
+    document.getElementById('oldPin').value = '';
+    document.getElementById('newPin').value = '';
+    toast('PIN updated successfully.');
+  } catch (e) {
+    alert(e.message || e);
+  }
+}
+
+// ==================== BULK CSV IMPORTERS ====================
+function parseCSV(text) {
+  const rows = []; let row = [], cell = '', inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i], nxt = text[i + 1];
+    if (inQ) {
+      if (c === '"' && nxt === '"') { cell += '"'; i++; }
+      else if (c === '"') inQ = false;
+      else cell += c;
+    } else {
+      if (c === '"') inQ = true;
+      else if (c === ',') { row.push(cell.trim()); cell = ''; }
+      else if (c === '\n' || c === '\r') {
+        if (c === '\r' && nxt === '\n') i++;
+        row.push(cell.trim());
+        if (row.some(x => x !== '')) rows.push(row);
+        row = []; cell = '';
+      } else cell += c;
+    }
+  }
+  if (cell || row.length) { row.push(cell.trim()); if (row.some(x => x !== '')) rows.push(row); }
+  return rows;
+}
+
+function findCol(hdrs, keys) {
+  for (const k of keys) {
+    const i = hdrs.findIndex(h => h.indexOf(k) >= 0);
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+
+async function importPartsCSV() {
+  const files = Array.from(document.getElementById('csvPartsFile').files);
+  if (!files.length) return alert('Select at least one CSV file.');
+  const st = document.getElementById('csvPartsStatus');
+  st.textContent = 'Reading files...';
+  const items = [];
+  for (const f of files) {
+    const rows = parseCSV(await f.text());
+    if (rows.length < 2) continue;
+    const h = rows[0].map(x => x.toLowerCase());
+    const iName = findCol(h, ['item name','part name','product','name','description','title']);
+    const iSale = findCol(h, ['unit price','sale price','selling','mrp','rate','price']);
+    const iBuy = findCol(h, ['purchase','buy','cost']);
+    const iCat = findCol(h, ['category','group','type']);
+    const iStock = findCol(h, ['current stock','stock','qty','quantity','opening']);
+    const iTag = findCol(h, ['subcategory','model','brand','car','vehicle','tag']);
+    const iUnit = findCol(h, ['unit']);
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i], nm = r[iName >= 0 ? iName : 0];
+      if (!nm) continue;
+      items.push({
+        name: nm,
+        salePrice: Number(String(r[iSale >= 0 ? iSale : 1] || 0).replace(/[^\d.]/g, '')) || 0,
+        buyPrice: iBuy >= 0 ? (Number(String(r[iBuy] || 0).replace(/[^\d.]/g, '')) || 0) : 0,
+        category: iCat >= 0 ? (r[iCat] || 'Parts') : 'Parts',
+        stock: iStock >= 0 ? (Number(String(r[iStock] || 0).replace(/[^\d.]/g, '')) || 0) : 0,
+        modelTag: iTag >= 0 ? (r[iTag] || '') : '',
+        minStock: 2,
+        unit: iUnit >= 0 ? (r[iUnit] || 'Pcs') : 'Pcs'
+      });
+    }
+  }
+  if (!items.length) { st.textContent = 'No valid items found in CSV.'; return; }
+  let added = 0, updated = 0;
+  try {
+    for (let i = 0; i < items.length; i += 200) {
+      st.textContent = `Importing ${i + 1} - ${Math.min(i + 200, items.length)} of ${items.length}...`;
+      const res = await apiPost({ action: 'bulkImportParts', pin: PIN, items: items.slice(i, i + 200) });
+      added += res.added || 0; updated += res.updated || 0;
+    }
+    st.textContent = `Completed! Added ${added}, updated ${updated} items.`;
+    DB.settings.lastModified = '0';
+    syncNow(false);
+  } catch (e) {
+    st.textContent = 'Import error: ' + (e.message || e);
+  }
+}
+
+async function importLabourCSV() {
+  const f = document.getElementById('csvLabourFile').files[0];
+  if (!f) return alert('Select a Labour CSV file.');
+  const st = document.getElementById('csvLabourStatus');
+  const rows = parseCSV(await f.text());
+  if (rows.length < 2) return;
+  const h = rows[0].map(x => x.toLowerCase());
+  const iName = findCol(h, ['service','work','labour','item','name','particular']);
+  const iCat = findCol(h, ['category','group']);
+  const iA = findCol(h, ['seg a','segment a','hatch','a (',' a']);
+  const iB = findCol(h, ['seg b','segment b','compact','b (',' b']);
+  const iC = findCol(h, ['seg c','segment c','sedan','suv','c (',' c']);
+  const iD = findCol(h, ['seg d','segment d','mpv','d (',' d']);
+  const iL = findCol(h, ['lux','ev','premium']);
+  const items = [];
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i], nm = r[iName >= 0 ? iName : 0];
+    if (!nm) continue;
+    const num = idx => idx >= 0 ? (Number(String(r[idx] || 0).replace(/[^\d.]/g, '')) || 0) : 0;
+    items.push({
+      name: nm, category: iCat >= 0 ? (r[iCat] || 'General') : 'General',
+      rateA: num(iA >= 0 ? iA : 1), rateB: num(iB >= 0 ? iB : 2),
+      rateC: num(iC >= 0 ? iC : 3), rateD: num(iD >= 0 ? iD : 4), rateLux: num(iL >= 0 ? iL : 5)
+    });
+  }
+  st.textContent = `Importing ${items.length} labour rates...`;
+  try {
+    const res = await apiPost({ action: 'bulkImportLabour', pin: PIN, items });
+    st.textContent = `Completed! Added ${res.added || 0}, updated ${res.updated || 0} services.`;
+    DB.settings.lastModified = '0';
+    syncNow(false);
+  } catch (e) {
+    st.textContent = 'Import error: ' + (e.message || e);
+  }
+}
+
+// ==================== BOOT ====================
+document.addEventListener('click', e => {
+  if (!e.target.closest('.ac-wrap')) document.querySelectorAll('.ac-list').forEach(x => x.classList.add('hidden'));
+});
+
+(function boot() {
+  const savedUrl = getApiUrl();
+  if (savedUrl) {
+    document.getElementById('apiUrlInp').value = savedUrl;
+    document.getElementById('apiUrlBox').classList.add('hidden');
+  } else {
+    document.getElementById('apiUrlBox').classList.remove('hidden');
+  }
+  try {
+    const sp = sessionStorage.getItem('wp7_pin');
+    if (sp && savedUrl) doUnlock(sp);
+  } catch (e) {}
+})();
