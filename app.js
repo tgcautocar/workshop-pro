@@ -3510,9 +3510,10 @@ renderReports = function() {
 };
 
 // =========================================================================
-// WORKSHOP PRO v19 — CLEAN FULL-SCREEN WORKSPACE (SALE / BILL / EST / JOB)
+// WORKSHOP PRO v20 — CLEAN INLINE-SEARCH WORKSPACE (SALE / BILL / EST / JOB)
 // =========================================================================
 let _v19Built = false;
+let _v20AcState = { kind: '', idx: -1, items: [], hi: -1, anchor: null };
 
 function injectV19Styles() {
   if (document.getElementById('wp19Styles')) return;
@@ -3583,7 +3584,7 @@ function injectV19Styles() {
       box-shadow: 0 -2px 8px rgba(15, 23, 42, .04);
     }
 
-    /* V19 BILL / SALE / ESTIMATE WORKSPACE */
+    /* V20 BILL / SALE / ESTIMATE WORKSPACE */
     .v19-topbar {
       background: #ffffff;
       border-bottom: 1px solid #dde3ec;
@@ -3670,20 +3671,19 @@ function injectV19Styles() {
     }
     .v19-meta-in:focus { border-bottom-color: #0074e4 !important; }
 
-    /* SPREADSHEET TABLE SHEET */
+    /* CLEAN SPREADSHEET TABLE (NO EXTRA SEARCH BAR) */
     .v19-sheet {
       background: #ffffff;
       border: 1px solid #dce3ee;
       border-radius: 10px;
       margin-bottom: 14px;
       box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
-      overflow: visible;
+      overflow: hidden;
     }
     .v19-sheet-top {
-      padding: 10px 14px;
+      padding: 9px 14px;
       background: #f8fafc;
       border-bottom: 1px solid #e2e8f0;
-      border-radius: 10px 10px 0 0;
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -3691,20 +3691,13 @@ function injectV19Styles() {
       flex-wrap: wrap;
     }
     .v19-sheet-title {
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 800;
       color: #1e293b;
       text-transform: uppercase;
-      letter-spacing: .04em;
+      letter-spacing: .05em;
     }
-    .v19-quickbar {
-      display: flex;
-      gap: 7px;
-      align-items: center;
-      flex: 1;
-      max-width: 720px;
-      flex-wrap: wrap;
-    }
+    .v19-sheet-hint { font-size: 11.5px; color: #64748b; }
     .v19-tbl-wrap { width: 100%; overflow-x: auto; }
     .v19-tbl {
       width: 100%;
@@ -3744,7 +3737,7 @@ function injectV19Styles() {
       box-shadow: none !important;
     }
     .v19-cell-in:hover { background: #f8fafc !important; border-color: #e2e8f0 !important; }
-    .v19-cell-in:focus { background: #ffffff !important; border-color: #0074e4 !important; box-shadow: 0 0 0 2px rgba(0, 116, 228, .12) !important; }
+    .v19-cell-in:focus { background: #ffffff !important; border-color: #0074e4 !important; box-shadow: 0 0 0 2px rgba(0, 116, 228, .14) !important; }
     .v19-cell-num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
     .v19-amt { font-weight: 800; color: #111827; text-align: right; padding: 0 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .v19-tfoot td {
@@ -3780,6 +3773,42 @@ function injectV19Styles() {
     .v19-icobtn:hover:not(:disabled) { border-color: #0074e4; color: #0074e4; background: #eff6ff; }
     .v19-icobtn.del:hover { border-color: #dc2626; color: #dc2626; background: #fef2f2; }
     .v19-icobtn:disabled { opacity: .28; cursor: not-allowed; }
+
+    /* FLOATING INLINE AUTOCOMPLETE POPOVER */
+    .v20-ac-pop {
+      position: fixed;
+      z-index: 9999;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      box-shadow: 0 14px 32px rgba(15, 23, 42, .18);
+      max-height: 270px;
+      overflow-y: auto;
+    }
+    .v20-ac-row {
+      padding: 8px 11px;
+      cursor: pointer;
+      border-bottom: 1px solid #f1f5f9;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .v20-ac-row:last-child { border-bottom: none; }
+    .v20-ac-row:hover, .v20-ac-row.hi { background: #e8f2fe; }
+    .v20-ac-row.match { background: #f0fdf4; }
+    .v20-ac-row.match.hi { background: #dcfce7; }
+    .v20-ac-new {
+      padding: 8px 11px;
+      font-size: 12px;
+      color: #0074e4;
+      background: #f8fafc;
+      border-top: 1px solid #e2e8f0;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .v20-ac-new:hover { background: #eff6ff; }
 
     /* BOTTOM 2-COLUMN SUMMARY */
     .v19-bot-grid {
@@ -3863,7 +3892,7 @@ function buildV19BillWorkspace() {
         </div>
       </div>
       <div class="row" style="gap:8px;">
-        <button type="button" class="btn btn-out btn-sm" onclick="closeModal('billModal')">✕ Close</button>
+        <button type="button" class="btn btn-out btn-sm" onclick="v20CloseAc();closeModal('billModal')">✕ Close</button>
       </div>
     </div>
 
@@ -3936,33 +3965,20 @@ function buildV19BillWorkspace() {
         </div>
       </div>
 
+      <!-- PARTS & OILS INLINE-AUTOCOMPLETE TABLE -->
       <div class="v19-sheet">
         <div class="v19-sheet-top">
           <span class="v19-sheet-title">Parts &amp; Oils</span>
-          <div class="v19-quickbar">
-            <div class="ac-wrap" style="flex:1;min-width:190px;">
-              <input id="partSearchIn" placeholder="Quick search part / oil (e.g. oil fil swi)..." oninput="showPartAC()" onkeydown="if(event.key==='Enter'){event.preventDefault();addManualPart();}" autocomplete="off" style="padding:6.5px 10px;font-size:13px;">
-              <div id="partAC" class="ac-list hidden"></div>
-            </div>
-            <input id="partQtyIn" type="number" step="0.5" value="1" placeholder="Qty" style="width:68px;padding:6.5px 8px;font-size:13px;">
-            <input id="partRateIn" type="number" placeholder="Rate ₹" onkeydown="if(event.key==='Enter'){event.preventDefault();addManualPart();}" style="width:92px;padding:6.5px 8px;font-size:13px;">
-            <button type="button" class="btn btn-pri btn-sm" onclick="addManualPart()">+ Add</button>
-          </div>
+          <span class="v19-sheet-hint">Type item directly in row • Enter picks &amp; jumps to Rate → Next Row</span>
         </div>
         <div id="bPartsList"></div>
       </div>
 
+      <!-- LABOUR & SERVICES INLINE-AUTOCOMPLETE TABLE -->
       <div id="bLabourSec" class="v19-sheet">
         <div class="v19-sheet-top">
           <span class="v19-sheet-title">Labour &amp; Services</span>
-          <div class="v19-quickbar">
-            <div class="ac-wrap" style="flex:1;min-width:190px;">
-              <input id="labSearchIn" placeholder="Quick search service (e.g. gen ser, disc i20)..." oninput="showLabAC()" onkeydown="if(event.key==='Enter'){event.preventDefault();addManualLabour();}" autocomplete="off" style="padding:6.5px 10px;font-size:13px;">
-              <div id="labAC" class="ac-list hidden"></div>
-            </div>
-            <input id="labRateIn" type="number" placeholder="Charge ₹" onkeydown="if(event.key==='Enter'){event.preventDefault();addManualLabour();}" style="width:105px;padding:6.5px 8px;font-size:13px;">
-            <button type="button" class="btn btn-pri btn-sm" onclick="addManualLabour()">+ Add</button>
-          </div>
+          <span class="v19-sheet-hint">Type service directly in row • Segment rate auto-fills</span>
         </div>
         <div id="bLabList"></div>
       </div>
@@ -4041,24 +4057,376 @@ function buildV19BillWorkspace() {
   `;
 }
 
-function addBlankPartRowV19() {
-  billParts.push({ partId: '', name: '', qty: 1, unit: 'Pcs', rate: 0, discVal: 0, discType: 'RS' });
-  renderBillLines();
-  const idx = billParts.length - 1;
+// ==================== FLOATING INLINE AUTOCOMPLETE ENGINE ====================
+function v20GetAcPop() {
+  let pop = document.getElementById('v20AcPop');
+  if (!pop) {
+    pop = document.createElement('div');
+    pop.id = 'v20AcPop';
+    pop.className = 'v20-ac-pop hidden';
+    document.body.appendChild(pop);
+  }
+  return pop;
+}
+
+function v20CloseAc() {
+  const pop = document.getElementById('v20AcPop');
+  if (pop) pop.classList.add('hidden');
+  _v20AcState = { kind: '', idx: -1, items: [], hi: -1, anchor: null };
+}
+
+function v20PositionAc(anchor) {
+  const pop = v20GetAcPop();
+  if (!anchor) return;
+  const r = anchor.getBoundingClientRect();
+  const popW = Math.min(Math.max(r.width + 60, 300), window.innerWidth - 16);
+  let left = Math.min(r.left, window.innerWidth - popW - 8);
+  if (left < 8) left = 8;
+  const spaceBelow = window.innerHeight - r.bottom - 10;
+  pop.style.width = popW + 'px';
+  pop.style.left = left + 'px';
+  if (spaceBelow < 180 && r.top > 220) {
+    pop.style.top = 'auto';
+    pop.style.bottom = (window.innerHeight - r.top + 3) + 'px';
+  } else {
+    pop.style.bottom = 'auto';
+    pop.style.top = (r.bottom + 3) + 'px';
+  }
+}
+
+function v20RenderAcPop() {
+  const pop = v20GetAcPop();
+  const { kind, idx, items, hi, anchor } = _v20AcState;
+  if (!anchor) return v20CloseAc();
+  const typed = (anchor.value || '').trim();
+  if (!typed) return v20CloseAc();
+
+  const seg = (document.getElementById('bSeg') && document.getElementById('bSeg').value) || 'B';
+  let html = '';
+
+  if (kind === 'part') {
+    html = items.map((x, k) => `
+      <div class="v20-ac-row ${x.sc > 140 ? 'match' : ''} ${k === hi ? 'hi' : ''}" onmousedown="event.preventDefault();v20PickAc(${k})">
+        <div style="min-width:0;">
+          <div style="font-weight:700;color:#111827;">${esc(x.p.name)}</div>
+          <div class="mut" style="font-size:11px;">${esc(x.p.category)} • Stock: ${x.p.stock} ${esc(x.p.unit || 'Pcs')}</div>
+        </div>
+        <b style="white-space:nowrap;color:#111827;">${fmt(x.p.salePrice)}</b>
+      </div>`).join('');
+    const exactMatch = items.some(x => x.p.name.toLowerCase().trim() === typed.toLowerCase());
+    if (!exactMatch) {
+      html += `<div class="v20-ac-new" onmousedown="event.preventDefault();v20KeepNewAndJumpRate('part',${idx})">+ Keep "${esc(typed)}" as New Part (auto-saves to Inventory) → Enter Rate</div>`;
+    }
+  } else {
+    html = items.map((x, k) => `
+      <div class="v20-ac-row ${k === hi ? 'hi' : ''}" onmousedown="event.preventDefault();v20PickAc(${k})">
+        <div style="min-width:0;">
+          <div style="font-weight:700;color:#111827;">${esc(x.l.name)}</div>
+          <div class="mut" style="font-size:11px;">${esc(x.l.category)} • Seg ${esc(seg)}</div>
+        </div>
+        <b style="white-space:nowrap;color:#111827;">${fmt(getSegRate(x.l, seg))}</b>
+      </div>`).join('');
+    const exactMatch = items.some(x => x.l.name.toLowerCase().trim() === typed.toLowerCase());
+    if (!exactMatch) {
+      html += `<div class="v20-ac-new" onmousedown="event.preventDefault();v20KeepNewAndJumpRate('lab',${idx})">+ Keep "${esc(typed)}" as New Service (auto-saves to Master) → Enter Charge</div>`;
+    }
+  }
+
+  pop.innerHTML = html;
+  v20PositionAc(anchor);
+  pop.classList.remove('hidden');
+
+  const hiEl = pop.querySelector('.v20-ac-row.hi');
+  if (hiEl) hiEl.scrollIntoView({ block: 'nearest' });
+}
+
+function v20IsBlankPart(p) {
+  return !p || (!(p.name && p.name.trim()) && !(Number(p.rate) || 0));
+}
+
+function v20IsBlankLab(l) {
+  return !l || (!(l.name && l.name.trim()) && !(Number(l.rate) || 0));
+}
+
+function v20EnsureTrailingBlankRows() {
+  if (!billParts.length || !v20IsBlankPart(billParts[billParts.length - 1])) {
+    billParts.push({ partId: '', name: '', qty: 1, unit: 'Pcs', rate: 0, discVal: 0, discType: 'RS' });
+  }
+  if (!billLabour.length || !v20IsBlankLab(billLabour[billLabour.length - 1])) {
+    billLabour.push({ labId: '', name: '', rate: 0, discVal: 0, discType: 'RS' });
+  }
+}
+
+function v20AppendBlankRowDOM(kind) {
+  if (kind === 'part') {
+    const newIdx = billParts.length;
+    billParts.push({ partId: '', name: '', qty: 1, unit: 'Pcs', rate: 0, discVal: 0, discType: 'RS' });
+    const tbody = document.getElementById('v20PartsTbody');
+    if (tbody) tbody.insertAdjacentHTML('beforeend', v20BuildPartRowHTML(billParts[newIdx], newIdx));
+  } else {
+    const newIdx = billLabour.length;
+    billLabour.push({ labId: '', name: '', rate: 0, discVal: 0, discType: 'RS' });
+    const tbody = document.getElementById('v20LabTbody');
+    if (tbody) tbody.insertAdjacentHTML('beforeend', v20BuildLabRowHTML(billLabour[newIdx], newIdx));
+  }
+}
+
+function v20OnItemInput(kind, idx, el) {
+  const val = el.value;
+  if (kind === 'part') {
+    if (billParts[idx]) {
+      billParts[idx].name = val;
+      billParts[idx].partId = '';
+    }
+    if (idx === billParts.length - 1 && val.trim() !== '') {
+      v20AppendBlankRowDOM('part');
+    }
+    recalcBill();
+    const q = val.trim();
+    if (!q) return v20CloseAc();
+    const boost = [document.getElementById('bModel').value];
+    const items = DB.parts.map(p => ({ p, sc: katkaScore(q, p.name + ' ' + p.modelTag + ' ' + p.category, boost) }))
+      .filter(x => x.sc > 0).sort((a, b) => b.sc - a.sc).slice(0, 12);
+    _v20AcState = { kind: 'part', idx, items, hi: items.length ? 0 : -1, anchor: el };
+    v20RenderAcPop();
+  } else {
+    if (billLabour[idx]) {
+      billLabour[idx].name = val;
+      billLabour[idx].labId = '';
+    }
+    if (idx === billLabour.length - 1 && val.trim() !== '') {
+      v20AppendBlankRowDOM('lab');
+    }
+    recalcBill();
+    const q = val.trim();
+    if (!q) return v20CloseAc();
+    const items = DB.labour.map(l => ({ l, sc: katkaScore(q, l.name + ' ' + l.category, []) }))
+      .filter(x => x.sc > 0).sort((a, b) => b.sc - a.sc).slice(0, 12);
+    _v20AcState = { kind: 'lab', idx, items, hi: items.length ? 0 : -1, anchor: el };
+    v20RenderAcPop();
+  }
+}
+
+function v20FocusSelect(id) {
   setTimeout(() => {
-    const el = document.getElementById('v19PName_' + idx);
-    if (el) el.focus();
-  }, 20);
+    const el = document.getElementById(id);
+    if (el) {
+      el.focus();
+      try { el.select(); } catch (e) {}
+    }
+  }, 15);
+}
+
+function v20KeepNewAndJumpRate(kind, idx) {
+  v20CloseAc();
+  renderBillLines();
+  if (kind === 'part') {
+    v20FocusSelect('v20PRate_' + idx);
+  } else {
+    v20FocusSelect('v20LRate_' + idx);
+  }
+}
+
+function v20PickAc(itemIdx) {
+  const { kind, idx, items } = _v20AcState;
+  const chosen = items[itemIdx];
+  if (!chosen) return v20CloseAc();
+
+  if (kind === 'part') {
+    const p = chosen.p;
+    const cur = billParts[idx] || { qty: 1, discVal: 0, discType: 'RS' };
+    billParts[idx] = {
+      partId: p.id,
+      name: p.name,
+      qty: Number(cur.qty) || 1,
+      unit: p.unit || 'Pcs',
+      rate: Number(p.salePrice) || 0,
+      discVal: Number(cur.discVal) || 0,
+      discType: cur.discType || 'RS'
+    };
+    v20CloseAc();
+    renderBillLines();
+    v20FocusSelect('v20PRate_' + idx);
+  } else {
+    const l = chosen.l;
+    const seg = (document.getElementById('bSeg') && document.getElementById('bSeg').value) || 'B';
+    const cur = billLabour[idx] || { discVal: 0, discType: 'RS' };
+    billLabour[idx] = {
+      labId: l.id,
+      name: l.name,
+      rate: Number(getSegRate(l, seg)) || 0,
+      discVal: Number(cur.discVal) || 0,
+      discType: cur.discType || 'RS'
+    };
+    v20CloseAc();
+    renderBillLines();
+    v20FocusSelect('v20LRate_' + idx);
+  }
+}
+
+function v20OnItemKey(kind, idx, ev) {
+  const pop = document.getElementById('v20AcPop');
+  const isOpen = pop && !pop.classList.contains('hidden') && _v20AcState.kind === kind && _v20AcState.idx === idx;
+
+  if (ev.key === 'ArrowDown' && isOpen && _v20AcState.items.length) {
+    ev.preventDefault();
+    _v20AcState.hi = (_v20AcState.hi + 1) % _v20AcState.items.length;
+    v20RenderAcPop();
+  } else if (ev.key === 'ArrowUp' && isOpen && _v20AcState.items.length) {
+    ev.preventDefault();
+    _v20AcState.hi = (_v20AcState.hi - 1 + _v20AcState.items.length) % _v20AcState.items.length;
+    v20RenderAcPop();
+  } else if (ev.key === 'Escape') {
+    v20CloseAc();
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    if (isOpen && _v20AcState.hi >= 0 && _v20AcState.items[_v20AcState.hi]) {
+      v20PickAc(_v20AcState.hi);
+    } else if (ev.target.value.trim()) {
+      v20KeepNewAndJumpRate(kind, idx);
+    }
+  } else if (ev.key === 'Tab') {
+    v20CloseAc();
+  }
+}
+
+function v20OnCellEnter(kind, idx, field, ev) {
+  if (ev.key !== 'Enter') return;
+  ev.preventDefault();
+  if (kind === 'part') {
+    if (field === 'qty') {
+      v20FocusSelect('v20PRate_' + idx);
+    } else {
+      if (idx >= billParts.length - 1) v20AppendBlankRowDOM('part');
+      v20FocusSelect('v19PName_' + (idx + 1));
+    }
+  } else {
+    if (idx >= billLabour.length - 1) v20AppendBlankRowDOM('lab');
+    v20FocusSelect('v19LName_' + (idx + 1));
+  }
+}
+
+function v20RemoveRow(kind, idx) {
+  v20CloseAc();
+  if (kind === 'part') {
+    billParts.splice(idx, 1);
+  } else {
+    billLabour.splice(idx, 1);
+  }
+  renderBillLines();
+}
+
+function addBlankPartRowV19() {
+  const last = billParts.length - 1;
+  if (last >= 0 && v20IsBlankPart(billParts[last])) {
+    v20FocusSelect('v19PName_' + last);
+    return;
+  }
+  v20AppendBlankRowDOM('part');
+  v20FocusSelect('v19PName_' + (billParts.length - 1));
 }
 
 function addBlankLabRowV19() {
-  billLabour.push({ labId: '', name: '', rate: 0, discVal: 0, discType: 'RS' });
-  renderBillLines();
-  const idx = billLabour.length - 1;
-  setTimeout(() => {
-    const el = document.getElementById('v19LName_' + idx);
-    if (el) el.focus();
-  }, 20);
+  const last = billLabour.length - 1;
+  if (last >= 0 && v20IsBlankLab(billLabour[last])) {
+    v20FocusSelect('v19LName_' + last);
+    return;
+  }
+  v20AppendBlankRowDOM('lab');
+  v20FocusSelect('v19LName_' + (billLabour.length - 1));
+}
+
+function v20BuildPartRowHTML(p, i) {
+  const units = ['Pcs', 'Ltr', 'Set', 'Pair', 'Job', 'Kg', 'Mtr'];
+  const net = calcLineNet(p.qty, p.rate, p.discVal, p.discType);
+  const uCur = p.unit || 'Pcs';
+  const uOpts = (units.includes(uCur) ? units : [uCur, ...units]).map(u => `<option value="${esc(u)}" ${u === uCur ? 'selected' : ''}>${esc(u)}</option>`).join('');
+  const isTrailingBlank = (i === billParts.length - 1) && v20IsBlankPart(p);
+  const lastRealIdx = billParts.length - (v20IsBlankPart(billParts[billParts.length - 1]) ? 2 : 1);
+
+  return `<tr draggable="${isTrailingBlank ? 'false' : 'true'}" ondragstart="onLineDragStart('part',${i},event)" ondragover="onLineDragOver('part',${i},event)" ondragleave="onLineDragLeave(event)" ondrop="onLineDrop('part',${i},event)">
+    <td style="text-align:center;color:#64748b;font-weight:700;width:34px;cursor:${isTrailingBlank ? 'default' : 'grab'};" title="Drag to reorder">${i + 1}</td>
+    <td>
+      <input id="v19PName_${i}" class="v19-cell-in" style="font-weight:600;" autocomplete="off"
+        placeholder="Type part / oil name to search or add new..."
+        value="${esc(p.name)}"
+        oninput="v20OnItemInput('part',${i},this)"
+        onfocus="if(this.value.trim())v20OnItemInput('part',${i},this)"
+        onkeydown="v20OnItemKey('part',${i},event)">
+    </td>
+    <td style="width:74px;">
+      <input id="v20PQty_${i}" class="v19-cell-in v19-cell-num" type="number" step="0.5" value="${p.qty}"
+        oninput="billParts[${i}].qty=Number(this.value)||0;recalcBill()"
+        onkeydown="v20OnCellEnter('part',${i},'qty',event)">
+    </td>
+    <td style="width:74px;">
+      <select class="v19-cell-in" style="padding:5px 3px !important;" onchange="billParts[${i}].unit=this.value">${uOpts}</select>
+    </td>
+    <td style="width:108px;">
+      <input id="v20PRate_${i}" class="v19-cell-in v19-cell-num" type="number" value="${p.rate}"
+        oninput="billParts[${i}].rate=Number(this.value)||0;recalcBill()"
+        onkeydown="v20OnCellEnter('part',${i},'rate',event)">
+    </td>
+    <td style="width:128px;">
+      <div class="row" style="gap:3px;flex-wrap:nowrap;">
+        <input id="v20PDisc_${i}" class="v19-cell-in v19-cell-num" type="number" value="${p.discVal || 0}"
+          oninput="billParts[${i}].discVal=Number(this.value)||0;recalcBill()"
+          onkeydown="v20OnCellEnter('part',${i},'disc',event)"
+          style="min-width:0;flex:1;">
+        <select class="v19-cell-in" onchange="billParts[${i}].discType=this.value;recalcBill()" style="width:48px;padding:5px 2px !important;">
+          <option value="RS" ${p.discType === 'RS' ? 'selected' : ''}>₹</option>
+          <option value="PCT" ${p.discType === 'PCT' ? 'selected' : ''}>%</option>
+        </select>
+      </div>
+    </td>
+    <td style="width:110px;"><div class="v19-amt" id="pNet_${i}">${fmt(net)}</div></td>
+    <td style="width:92px;white-space:nowrap;text-align:center;">
+      <button type="button" class="v19-icobtn" title="Up" ${isTrailingBlank || i === 0 ? 'disabled' : ''} onclick="movePart(${i},-1)">▲</button>
+      <button type="button" class="v19-icobtn" title="Down" ${isTrailingBlank || i >= lastRealIdx ? 'disabled' : ''} onclick="movePart(${i},1)">▼</button>
+      <button type="button" class="v19-icobtn del" title="Remove" ${isTrailingBlank && billParts.length === 1 ? 'disabled' : ''} onclick="v20RemoveRow('part',${i})">✕</button>
+    </td>
+  </tr>`;
+}
+
+function v20BuildLabRowHTML(l, i) {
+  const net = calcLineNet(1, l.rate, l.discVal, l.discType);
+  const isTrailingBlank = (i === billLabour.length - 1) && v20IsBlankLab(l);
+  const lastRealIdx = billLabour.length - (v20IsBlankLab(billLabour[billLabour.length - 1]) ? 2 : 1);
+
+  return `<tr draggable="${isTrailingBlank ? 'false' : 'true'}" ondragstart="onLineDragStart('lab',${i},event)" ondragover="onLineDragOver('lab',${i},event)" ondragleave="onLineDragLeave(event)" ondrop="onLineDrop('lab',${i},event)">
+    <td style="text-align:center;color:#64748b;font-weight:700;width:34px;cursor:${isTrailingBlank ? 'default' : 'grab'};" title="Drag to reorder">${i + 1}</td>
+    <td>
+      <input id="v19LName_${i}" class="v19-cell-in" style="font-weight:600;" autocomplete="off"
+        placeholder="Type service / labour name to search or add new..."
+        value="${esc(l.name)}"
+        oninput="v20OnItemInput('lab',${i},this)"
+        onfocus="if(this.value.trim())v20OnItemInput('lab',${i},this)"
+        onkeydown="v20OnItemKey('lab',${i},event)">
+    </td>
+    <td style="width:120px;">
+      <input id="v20LRate_${i}" class="v19-cell-in v19-cell-num" type="number" value="${l.rate}"
+        oninput="billLabour[${i}].rate=Number(this.value)||0;recalcBill()"
+        onkeydown="v20OnCellEnter('lab',${i},'rate',event)">
+    </td>
+    <td style="width:136px;">
+      <div class="row" style="gap:3px;flex-wrap:nowrap;">
+        <input id="v20LDisc_${i}" class="v19-cell-in v19-cell-num" type="number" value="${l.discVal || 0}"
+          oninput="billLabour[${i}].discVal=Number(this.value)||0;recalcBill()"
+          onkeydown="v20OnCellEnter('lab',${i},'disc',event)"
+          style="min-width:0;flex:1;">
+        <select class="v19-cell-in" onchange="billLabour[${i}].discType=this.value;recalcBill()" style="width:48px;padding:5px 2px !important;">
+          <option value="RS" ${l.discType === 'RS' ? 'selected' : ''}>₹</option>
+          <option value="PCT" ${l.discType === 'PCT' ? 'selected' : ''}>%</option>
+        </select>
+      </div>
+    </td>
+    <td style="width:110px;"><div class="v19-amt" id="lNet_${i}">${fmt(net)}</div></td>
+    <td style="width:92px;white-space:nowrap;text-align:center;">
+      <button type="button" class="v19-icobtn" title="Up" ${isTrailingBlank || i === 0 ? 'disabled' : ''} onclick="moveLab(${i},-1)">▲</button>
+      <button type="button" class="v19-icobtn" title="Down" ${isTrailingBlank || i >= lastRealIdx ? 'disabled' : ''} onclick="moveLab(${i},1)">▼</button>
+      <button type="button" class="v19-icobtn del" title="Remove" ${isTrailingBlank && billLabour.length === 1 ? 'disabled' : ''} onclick="v20RemoveRow('lab',${i})">✕</button>
+    </td>
+  </tr>`;
 }
 
 function setV19PayMode(mode) {
@@ -4095,7 +4463,7 @@ function syncV19PayModePills() {
 const _v19OrigRecalc = recalcBill;
 recalcBill = function() {
   const res = _v19OrigRecalc();
-  const qTot = billParts.reduce((s, p) => s + (Number(p.qty) || 0), 0);
+  const qTot = billParts.filter(p => !v20IsBlankPart(p)).reduce((s, p) => s + (Number(p.qty) || 0), 0);
   const elQ = document.getElementById('v19PartsQtyTot');
   const elP = document.getElementById('v19PartsAmtTot');
   const elL = document.getElementById('v19LabAmtTot');
@@ -4107,44 +4475,20 @@ recalcBill = function() {
 };
 
 renderBillLines = function() {
-  const units = ['Pcs', 'Ltr', 'Set', 'Pair', 'Job', 'Kg', 'Mtr'];
-  const pRows = billParts.length ? billParts.map((p, i) => {
-    const net = calcLineNet(p.qty, p.rate, p.discVal, p.discType);
-    const uCur = p.unit || 'Pcs';
-    const uOpts = (units.includes(uCur) ? units : [uCur, ...units]).map(u => `<option value="${esc(u)}" ${u === uCur ? 'selected' : ''}>${esc(u)}</option>`).join('');
-    return `<tr draggable="true" ondragstart="onLineDragStart('part',${i},event)" ondragover="onLineDragOver('part',${i},event)" ondragleave="onLineDragLeave(event)" ondrop="onLineDrop('part',${i},event)">
-      <td style="text-align:center;color:#64748b;font-weight:700;width:34px;cursor:grab;" title="Drag to reorder">${i + 1}</td>
-      <td><input id="v19PName_${i}" class="v19-cell-in" style="font-weight:600;" placeholder="Enter part / oil name..." value="${esc(p.name)}" oninput="billParts[${i}].name=this.value"></td>
-      <td style="width:76px;"><input class="v19-cell-in v19-cell-num" type="number" step="0.5" value="${p.qty}" oninput="billParts[${i}].qty=Number(this.value)||0;recalcBill()"></td>
-      <td style="width:74px;"><select class="v19-cell-in" style="padding:5px 3px !important;" onchange="billParts[${i}].unit=this.value">${uOpts}</select></td>
-      <td style="width:105px;"><input class="v19-cell-in v19-cell-num" type="number" value="${p.rate}" oninput="billParts[${i}].rate=Number(this.value)||0;recalcBill()"></td>
-      <td style="width:128px;">
-        <div class="row" style="gap:3px;flex-wrap:nowrap;">
-          <input class="v19-cell-in v19-cell-num" type="number" value="${p.discVal || 0}" oninput="billParts[${i}].discVal=Number(this.value)||0;recalcBill()" style="min-width:0;flex:1;">
-          <select class="v19-cell-in" onchange="billParts[${i}].discType=this.value;recalcBill()" style="width:48px;padding:5px 2px !important;"><option value="RS" ${p.discType === 'RS' ? 'selected' : ''}>₹</option><option value="PCT" ${p.discType === 'PCT' ? 'selected' : ''}>%</option></select>
-        </div>
-      </td>
-      <td style="width:110px;"><div class="v19-amt" id="pNet_${i}">${fmt(net)}</div></td>
-      <td style="width:92px;white-space:nowrap;text-align:center;">
-        <button type="button" class="v19-icobtn" title="Up" ${i === 0 ? 'disabled' : ''} onclick="movePart(${i},-1)">▲</button>
-        <button type="button" class="v19-icobtn" title="Down" ${i === billParts.length - 1 ? 'disabled' : ''} onclick="movePart(${i},1)">▼</button>
-        <button type="button" class="v19-icobtn del" title="Remove" onclick="billParts.splice(${i},1);renderBillLines()">✕</button>
-      </td>
-    </tr>`;
-  }).join('') : `<tr><td colspan="8" style="padding:16px;text-align:center;color:#94a3b8;">Search above or click <b>+ ADD ROW</b> below to add parts &amp; oils.</td></tr>`;
+  v20EnsureTrailingBlankRows();
 
   document.getElementById('bPartsList').innerHTML = `<div class="v19-tbl-wrap"><table class="v19-tbl">
     <thead><tr>
       <th style="text-align:center;width:34px;">#</th>
       <th>Item</th>
-      <th style="text-align:right;width:76px;">Qty</th>
+      <th style="text-align:right;width:74px;">Qty</th>
       <th style="width:74px;">Unit</th>
-      <th style="text-align:right;width:105px;">Price / Unit</th>
+      <th style="text-align:right;width:108px;">Price / Unit</th>
       <th style="text-align:center;width:128px;">Discount</th>
       <th style="text-align:right;width:110px;">Amount</th>
       <th style="text-align:center;width:92px;">Order</th>
     </tr></thead>
-    <tbody>${pRows}</tbody>
+    <tbody id="v20PartsTbody">${billParts.map((p, i) => v20BuildPartRowHTML(p, i)).join('')}</tbody>
     <tfoot><tr class="v19-tfoot">
       <td colspan="2"><button type="button" class="v19-addrow-btn" onclick="addBlankPartRowV19()">+ ADD ROW</button></td>
       <td id="v19PartsQtyTot" style="text-align:right;color:#111827;">0</td>
@@ -4153,27 +4497,6 @@ renderBillLines = function() {
       <td></td>
     </tr></tfoot>
   </table></div>`;
-
-  const lRows = billLabour.length ? billLabour.map((l, i) => {
-    const net = calcLineNet(1, l.rate, l.discVal, l.discType);
-    return `<tr draggable="true" ondragstart="onLineDragStart('lab',${i},event)" ondragover="onLineDragOver('lab',${i},event)" ondragleave="onLineDragLeave(event)" ondrop="onLineDrop('lab',${i},event)">
-      <td style="text-align:center;color:#64748b;font-weight:700;width:34px;cursor:grab;" title="Drag to reorder">${i + 1}</td>
-      <td><input id="v19LName_${i}" class="v19-cell-in" style="font-weight:600;" placeholder="Enter service / labour description..." value="${esc(l.name)}" oninput="billLabour[${i}].name=this.value"></td>
-      <td style="width:120px;"><input class="v19-cell-in v19-cell-num" type="number" value="${l.rate}" oninput="billLabour[${i}].rate=Number(this.value)||0;recalcBill()"></td>
-      <td style="width:136px;">
-        <div class="row" style="gap:3px;flex-wrap:nowrap;">
-          <input class="v19-cell-in v19-cell-num" type="number" value="${l.discVal || 0}" oninput="billLabour[${i}].discVal=Number(this.value)||0;recalcBill()" style="min-width:0;flex:1;">
-          <select class="v19-cell-in" onchange="billLabour[${i}].discType=this.value;recalcBill()" style="width:48px;padding:5px 2px !important;"><option value="RS" ${l.discType === 'RS' ? 'selected' : ''}>₹</option><option value="PCT" ${l.discType === 'PCT' ? 'selected' : ''}>%</option></select>
-        </div>
-      </td>
-      <td style="width:110px;"><div class="v19-amt" id="lNet_${i}">${fmt(net)}</div></td>
-      <td style="width:92px;white-space:nowrap;text-align:center;">
-        <button type="button" class="v19-icobtn" title="Up" ${i === 0 ? 'disabled' : ''} onclick="moveLab(${i},-1)">▲</button>
-        <button type="button" class="v19-icobtn" title="Down" ${i === billLabour.length - 1 ? 'disabled' : ''} onclick="moveLab(${i},1)">▼</button>
-        <button type="button" class="v19-icobtn del" title="Remove" onclick="billLabour.splice(${i},1);renderBillLines()">✕</button>
-      </td>
-    </tr>`;
-  }).join('') : `<tr><td colspan="6" style="padding:14px;text-align:center;color:#94a3b8;">Search above or click <b>+ ADD ROW</b> below to add labour services.</td></tr>`;
 
   document.getElementById('bLabList').innerHTML = `<div class="v19-tbl-wrap"><table class="v19-tbl">
     <thead><tr>
@@ -4184,7 +4507,7 @@ renderBillLines = function() {
       <th style="text-align:right;width:110px;">Amount</th>
       <th style="text-align:center;width:92px;">Order</th>
     </tr></thead>
-    <tbody>${lRows}</tbody>
+    <tbody id="v20LabTbody">${billLabour.map((l, i) => v20BuildLabRowHTML(l, i)).join('')}</tbody>
     <tfoot><tr class="v19-tfoot">
       <td colspan="2"><button type="button" class="v19-addrow-btn" onclick="addBlankLabRowV19()">+ ADD ROW</button></td>
       <td colspan="2" style="text-align:right;color:#64748b;font-size:11.5px;">LABOUR TOTAL</td>
@@ -4198,8 +4521,9 @@ renderBillLines = function() {
 
 const _v19OrigSaveBill = saveBill;
 saveBill = function(action) {
-  billParts = billParts.filter(p => (p.name && p.name.trim()) || (Number(p.rate) || 0) > 0);
-  billLabour = billLabour.filter(l => (l.name && l.name.trim()) || (Number(l.rate) || 0) > 0);
+  v20CloseAc();
+  billParts = billParts.filter(p => !v20IsBlankPart(p));
+  billLabour = billLabour.filter(l => !v20IsBlankLab(l));
   return _v19OrigSaveBill(action);
 };
 
@@ -4209,13 +4533,22 @@ function initV19Workspace() {
   initContactPickerUI();
   const lockH2 = document.querySelector('#lockScreen h2');
   if (lockH2) {
-    lockH2.innerHTML = 'Workshop Pro <span style="font-size:11px;font-weight:700;color:#64748b;vertical-align:middle;">v19</span>';
+    lockH2.innerHTML = 'Workshop Pro <span style="font-size:11px;font-weight:700;color:#64748b;vertical-align:middle;">v20</span>';
   }
 }
 
 // ==================== BOOT ====================
 document.addEventListener('click', e => {
   if (!e.target.closest('.ac-wrap')) document.querySelectorAll('.ac-list').forEach(x => x.classList.add('hidden'));
+  if (!e.target.closest('#v20AcPop') && !(e.target.id && (e.target.id.startsWith('v19PName_') || e.target.id.startsWith('v19LName_')))) {
+    v20CloseAc();
+  }
+});
+window.addEventListener('scroll', () => {
+  if (_v20AcState.anchor) v20PositionAc(_v20AcState.anchor);
+}, true);
+window.addEventListener('resize', () => {
+  if (_v20AcState.anchor) v20PositionAc(_v20AcState.anchor);
 });
 
 (function boot() {
