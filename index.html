@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <title>Workshop Pro</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+  <!-- LOCK SCREEN -->
+  <div id="lockScreen" class="lock-wrap">
+    <div class="lock-card">
+      <div class="lock-logo">W</div>
+      <h2 style="margin:0 0 4px;font-size:20px;">Workshop Pro</h2>
+      <div class="mut">Enter your PIN to continue</div>
+      <input type="password" inputmode="numeric" id="pinInp" class="pin-in" maxlength="6" placeholder="••••" onkeydown="if(event.key==='Enter') doUnlock()">
+      <div id="apiUrlBox" style="text-align:left;margin-bottom:10px;">
+        <label class="lbl">Google Sheet API URL (/exec)</label>
+        <input type="url" id="apiUrlInp" placeholder="https://script.google.com/macros/s/.../exec">
+      </div>
+      <button class="btn btn-pri" style="width:100%;padding:11px;font-size:14px;" id="unlockBtn" onclick="doUnlock()">Unlock</button>
+      <div id="pinErr" class="pin-err"></div>
+      <div style="margin-top:8px;">
+        <button class="btn btn-out btn-sm" id="toggleUrlBtn" onclick="toggleApiUrlBox()">Edit API URL</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- APP SHELL -->
+  <div id="appShell" class="shell hidden">
+    <!-- PC LEFT SIDEBAR -->
+    <aside class="sidebar">
+      <div class="side-brand" id="sideBrand">Workshop Pro</div>
+      <nav class="side-nav">
+        <button class="nav-item active" data-tab="home" onclick="goTab('home')">Dashboard</button>
+        <button class="nav-item" data-tab="inventory" onclick="goTab('inventory')">Inventory</button>
+        <button class="nav-item" data-tab="khata" onclick="goTab('khata')">Parties &amp; Khata</button>
+        <button class="nav-item" data-tab="reports" onclick="goTab('reports')">Reports</button>
+        <button class="nav-item" data-tab="settings" onclick="goTab('settings')">Settings &amp; Print</button>
+      </nav>
+      <div class="side-foot">
+        <button class="btn btn-ok btn-sm hidden" id="installBtnSide" onclick="installPWA()">+ Install App</button>
+        <button class="btn btn-out btn-sm" onclick="lockApp()">Lock App</button>
+      </div>
+    </aside>
+
+    <!-- MAIN COLUMN -->
+    <div class="main-col">
+      <header class="topbar">
+        <div class="top-title" id="topBrand">Dashboard</div>
+        <div class="row">
+          <span id="syncPill" class="sync-pill">Synced</span>
+          <button class="btn btn-ok btn-sm hidden" id="installBtnTop" onclick="installPWA()">Install</button>
+          <button class="btn btn-out btn-sm" onclick="syncNow()">Sync</button>
+          <button class="btn btn-out btn-sm" onclick="lockApp()">Lock</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- ==================== 1. DASHBOARD ==================== -->
+        <section id="tab-home">
+          <div class="qbar">
+            <button class="qbtn" style="background:#1e40af" onclick="openJobModal('NEW')">+ Job Card</button>
+            <button class="qbtn" style="background:#15803d" onclick="openBillModal(null,'SALE')">+ Counter Sale</button>
+            <button class="qbtn" style="background:#0369a1" onclick="openPayModal('IN')">+ Payment In</button>
+            <button class="qbtn" style="background:#6d28d9" onclick="openBillModal(null,'EST')">Estimate</button>
+            <button class="qbtn" style="background:#b45309" onclick="openPayModal('OUT')">- Payment Out</button>
+            <button class="qbtn" style="background:#334155" onclick="openAllTx()">All Transactions</button>
+          </div>
+
+          <div class="stats" id="homeStats"></div>
+
+          <!-- Sales Chart Card -->
+          <div class="card">
+            <div class="card-hdr">
+              <h3>Sales Overview</h3>
+              <div class="row">
+                <select id="chPeriod" onchange="renderHomeChart()" style="width:auto;padding:5px 8px;font-size:12px;">
+                  <option value="7d">Last 7 Days</option>
+                  <option value="month" selected>This Month</option>
+                  <option value="6m">Last 6 Months</option>
+                  <option value="year">This Year</option>
+                </select>
+                <select id="chMetric" onchange="renderHomeChart()" style="width:auto;padding:5px 8px;font-size:12px;">
+                  <option value="sale">Total Sale</option>
+                  <option value="in">Collection</option>
+                  <option value="count">Bill Count</option>
+                </select>
+                <select id="chType" onchange="renderHomeChart()" style="width:auto;padding:5px 8px;font-size:12px;">
+                  <option value="bar">Bar</option>
+                  <option value="line">Line</option>
+                  <option value="split">Parts vs Labour</option>
+                </select>
+                <button class="btn btn-out btn-sm" id="toggleChartBtn" onclick="toggleHomeChart()">Hide</button>
+              </div>
+            </div>
+            <div id="homeChartWrap">
+              <div id="homeChartSummary" class="row" style="margin-bottom:8px;gap:14px;font-size:13px;"></div>
+              <div id="homeChartBox" class="chart-box"></div>
+            </div>
+          </div>
+
+          <!-- Global Vehicle & Customer History Search -->
+          <div class="card">
+            <div class="row">
+              <input type="text" id="globalSearch" placeholder="Search Car No, Customer Name, Phone, or Job No..." oninput="renderHistorySearch()" style="flex:1;min-width:200px;">
+              <button class="btn btn-out btn-sm" onclick="document.getElementById('globalSearch').value='';renderHistorySearch()">Clear</button>
+            </div>
+            <div id="historyResult" style="margin-top:8px;"></div>
+          </div>
+
+          <!-- Active Jobs Board -->
+          <div class="card">
+            <div class="subtabs">
+              <button class="stab active" id="st-WIP" onclick="setBoardFilter('WIP')">Work In Progress (<span id="cnt-WIP">0</span>)</button>
+              <button class="stab" id="st-PENDING" onclick="setBoardFilter('PENDING')">Pending (<span id="cnt-PENDING">0</span>)</button>
+              <button class="stab" id="st-READY" onclick="setBoardFilter('READY')">Ready (<span id="cnt-READY">0</span>)</button>
+              <button class="stab" id="st-ESTIMATE" onclick="setBoardFilter('ESTIMATE')">Estimates (<span id="cnt-ESTIMATE">0</span>)</button>
+              <button class="stab" id="st-DELIVERED" onclick="setBoardFilter('DELIVERED')">Delivered</button>
+            </div>
+            <div id="boardList"></div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-hdr"><h3>Receivables</h3><button class="btn btn-out btn-sm" onclick="openKhataSub('dues')">View All</button></div>
+              <div id="homeReceivables"></div>
+            </div>
+            <div class="card">
+              <div class="card-hdr"><h3>Payables</h3><button class="btn btn-out btn-sm" onclick="openKhataSub('dues')">Manage</button></div>
+              <div id="homePayables"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 2. INVENTORY ==================== -->
+        <section id="tab-inventory" class="hidden">
+          <div class="stats" id="invStats"></div>
+          <div class="card">
+            <div class="card-hdr"><h3 id="partFormHdr">Add Inventory Item</h3></div>
+            <input type="hidden" id="pId">
+            <div class="grid">
+              <div><label class="lbl">Item Name *</label><input id="pName" placeholder="e.g. Oil Filter i20 Diesel"></div>
+              <div><label class="lbl">Category</label><select id="pCat"><option>Engine Oil</option><option>Oil Filter</option><option>Air Filter</option><option>AC Filter</option><option>Fuel Filter</option><option>Brake / Clutch</option><option>Suspension</option><option>Electrical</option><option>Coolant / Fluids</option><option>Parts</option></select></div>
+              <div><label class="lbl">Vehicle Tag</label><input id="pTag" placeholder="e.g. i20 Diesel, Swift"></div>
+              <div><label class="lbl">Sale Price *</label><input type="number" id="pSale" placeholder="0"></div>
+              <div><label class="lbl">Purchase Price</label><input type="number" id="pBuy" placeholder="0"></div>
+              <div><label class="lbl">Stock Qty</label><input type="number" id="pStock" placeholder="0"></div>
+              <div><label class="lbl">Low Stock Alert</label><input type="number" id="pMin" value="2"></div>
+              <div><label class="lbl">Unit</label><select id="pUnit"><option>Pcs</option><option>Ltr</option><option>Set</option><option>Box</option></select></div>
+            </div>
+            <div class="row" style="margin-top:10px;">
+              <button class="btn btn-pri" id="pSaveBtn" onclick="submitPart()">+ Save Item</button>
+              <button class="btn btn-out hidden" id="pCancelBtn" onclick="resetPartForm()">Cancel</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+              <input id="invSearch" placeholder="Search parts (e.g. oi fi i20)..." oninput="renderInventory()" style="flex:1;min-width:200px;">
+              <label class="chk-inline"><input type="checkbox" id="invLowOnly" onchange="renderInventory()"> Low Stock Only</label>
+            </div>
+            <div class="tbl-wrap" id="invTable"></div>
+          </div>
+        </section>
+
+        <!-- ==================== 3. PARTIES & KHATA ==================== -->
+        <section id="tab-khata" class="hidden">
+          <div class="row" style="justify-content:space-between;margin-bottom:12px;">
+            <div class="subtabs" style="margin:0;">
+              <button class="stab active" id="kt-parties" onclick="setKhataSub('parties')">All Parties</button>
+              <button class="stab" id="kt-dues" onclick="setKhataSub('dues')">Receivables &amp; Payables</button>
+              <button class="stab" id="kt-alltx" onclick="setKhataSub('alltx')">All Transactions</button>
+            </div>
+            <div class="row">
+              <button class="btn btn-ok btn-sm" onclick="openPayModal('IN')">+ Payment In</button>
+              <button class="btn btn-warn btn-sm" onclick="openPayModal('OUT')">- Payment Out</button>
+              <button class="btn btn-pri btn-sm" onclick="openSupBillModal()">+ Supplier Bill</button>
+            </div>
+          </div>
+
+          <div id="k-parties" class="card">
+            <div class="card-hdr">
+              <h3>Customers &amp; Vehicles</h3>
+              <div class="row">
+                <input id="partySearch" placeholder="Search name, phone, car..." oninput="renderParties()" style="width:220px;padding:6px 10px;">
+                <button class="btn btn-pri btn-sm" onclick="openPartyModal(null)">+ New Party</button>
+              </div>
+            </div>
+            <div class="tbl-wrap" id="partiesTbl"></div>
+          </div>
+
+          <div id="k-dues" class="hidden">
+            <div class="grid-2">
+              <div class="card"><div class="card-hdr"><h3>Customer Receivables</h3></div><div class="tbl-wrap" id="khataCustTbl"></div></div>
+              <div class="card"><div class="card-hdr"><h3>Supplier Payables</h3></div><div class="tbl-wrap" id="khataSupTbl"></div></div>
+            </div>
+          </div>
+
+          <div id="k-alltx" class="hidden card">
+            <div class="card-hdr">
+              <h3>All Transactions</h3>
+              <button class="btn btn-pri btn-sm" onclick="exportAllTxCSV()">Export CSV</button>
+            </div>
+            <div class="grid" style="margin-bottom:10px;">
+              <div><label class="lbl">From</label><input type="date" id="txFrom" onchange="renderAllTx()"></div>
+              <div><label class="lbl">To</label><input type="date" id="txTo" onchange="renderAllTx()"></div>
+              <div><label class="lbl">Type</label><select id="txType" onchange="renderAllTx()"><option value="ALL">All Types</option><option value="BILL">Service Bills</option><option value="SALE">Counter Sales</option><option value="IN">Payment In</option><option value="OUT">Payment Out / Expense</option><option value="SUP">Supplier Bills</option></select></div>
+              <div><label class="lbl">Search</label><input id="txSearch" placeholder="Party, Car, Bill No..." oninput="renderAllTx()"></div>
+            </div>
+            <div id="txSummary" class="row" style="margin-bottom:10px;gap:14px;font-size:13px;"></div>
+            <div class="tbl-wrap" id="allTxTbl"></div>
+          </div>
+        </section>
+
+        <!-- ==================== 4. REPORTS ==================== -->
+        <section id="tab-reports" class="hidden">
+          <div class="card row" style="justify-content:space-between;">
+            <div class="row">
+              <div><label class="lbl">From</label><input type="date" id="repFrom" onchange="renderReports()" style="width:auto;"></div>
+              <div><label class="lbl">To</label><input type="date" id="repTo" onchange="renderReports()" style="width:auto;"></div>
+            </div>
+            <div class="row">
+              <button class="btn btn-out btn-sm" onclick="setRepRange('today')">Today</button>
+              <button class="btn btn-out btn-sm" onclick="setRepRange('month')">This Month</button>
+              <button class="btn btn-out btn-sm" onclick="setRepRange('lastmonth')">Last Month</button>
+              <button class="btn btn-out btn-sm" onclick="setRepRange('all')">All Time</button>
+              <button class="btn btn-pri btn-sm" onclick="exportSalesCSV()">Export CSV</button>
+            </div>
+          </div>
+          <div class="stats" id="repKpis"></div>
+          <div class="subtabs">
+            <button class="stab active" id="rt-analysis" onclick="setRepTab('analysis')">Analytics</button>
+            <button class="stab" id="rt-allsales" onclick="setRepTab('allsales')">All Sales</button>
+            <button class="stab" id="rt-party" onclick="setRepTab('party')">Party-wise</button>
+            <button class="stab" id="rt-mech" onclick="setRepTab('mech')">Mechanics</button>
+            <button class="stab" id="rt-due" onclick="setRepTab('due')">Service Due</button>
+          </div>
+          <div id="repContent"></div>
+        </section>
+
+        <!-- ==================== 5. SETTINGS & MASTERS ==================== -->
+        <section id="tab-settings" class="hidden">
+          <div class="subtabs">
+            <button class="stab active" id="mt-print" onclick="setMasterTab('print')">Company &amp; Print</button>
+            <button class="stab" id="mt-labour" onclick="setMasterTab('labour')">Labour Rates</button>
+            <button class="stab" id="mt-import" onclick="setMasterTab('import')">Bulk CSV Import</button>
+            <button class="stab" id="mt-mech" onclick="setMasterTab('mech')">Mechanics &amp; Security</button>
+          </div>
+
+          <div id="m-print">
+            <div class="card">
+              <div class="card-hdr"><h3>Workshop Profile</h3></div>
+              <div class="grid">
+                <div><label class="lbl">Company Name</label><input id="sCompName"></div>
+                <div><label class="lbl">Tagline</label><input id="sTagline"></div>
+                <div><label class="lbl">Phone</label><input id="sPhone"></div>
+                <div><label class="lbl">Email</label><input id="sEmail"></div>
+                <div><label class="lbl">UPI ID (QR Code)</label><input id="sUpi" placeholder="name@upi"></div>
+                <div><label class="lbl">Job Card Prefix</label><input id="sPrefix" placeholder="JC"></div>
+                <div><label class="lbl">Auto-Sync Interval</label><select id="sSyncSec"><option value="30">Every 30 Seconds</option><option value="60">Every 1 Minute</option><option value="120">Every 2 Minutes</option><option value="0">Manual Only</option></select></div>
+              </div>
+              <div style="margin-top:10px;"><label class="lbl">Address</label><textarea id="sAddr" rows="2"></textarea></div>
+              <div class="grid-2" style="margin-top:12px;">
+                <div class="sec-box" style="margin:0;">
+                  <label class="lbl">Company Logo (PNG / JPG)</label>
+                  <input type="file" accept="image/*" onchange="handleImgUpload(this,'logo')" style="margin-bottom:8px;">
+                  <div class="row">
+                    <img id="logoPrev" style="max-height:54px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:3px;" class="hidden">
+                    <span id="logoInfo" class="mut"></span>
+                    <button class="btn btn-err btn-sm hidden" id="logoClrBtn" onclick="clearImg('logo')">Remove</button>
+                  </div>
+                </div>
+                <div class="sec-box" style="margin:0;">
+                  <label class="lbl">Authorized Signature (PNG / JPG)</label>
+                  <input type="file" accept="image/*" onchange="handleImgUpload(this,'sign')" style="margin-bottom:8px;">
+                  <div class="row">
+                    <img id="signPrev" style="max-height:50px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:3px;" class="hidden">
+                    <span id="signInfo" class="mut"></span>
+                    <button class="btn btn-err btn-sm hidden" id="signClrBtn" onclick="clearImg('sign')">Remove</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-hdr"><h3>Invoice Print Layout</h3></div>
+              <div class="grid">
+                <div><label class="lbl">Paper Size</label><select id="sPaper"><option value="A4">A4 Full Page</option><option value="A5">A5 Compact</option></select></div>
+                <div><label class="lbl">Accent Color</label><select id="sColor"><option value="#7c6a1f">Olive Gold (Vyapar)</option><option value="#111827">Classic Black</option><option value="#1e3a8a">Royal Navy</option><option value="#991b1b">Deep Red</option><option value="#166534">Forest Green</option></select></div>
+                <div><label class="lbl">Font Size</label><select id="sFont"><option value="11.5">Compact (11.5px)</option><option value="12.5">Standard (12.5px)</option><option value="13.5">Large (13.5px)</option></select></div>
+              </div>
+              <div class="row" style="margin-top:12px;gap:14px;">
+                <label class="chk-inline"><input type="checkbox" id="sShowLogo"> Logo</label>
+                <label class="chk-inline"><input type="checkbox" id="sShowSignImg"> Signature Image</label>
+                <label class="chk-inline"><input type="checkbox" id="sShowCar"> Car Details</label>
+                <label class="chk-inline"><input type="checkbox" id="sShowPDisc"> Discount Column</label>
+                <label class="chk-inline"><input type="checkbox" id="sShowTerms"> Terms</label>
+                <label class="chk-inline"><input type="checkbox" id="sShowSign"> Sign Box</label>
+                <label class="chk-inline"><input type="checkbox" id="sShowUpi"> UPI QR</label>
+                <label class="chk-inline"><input type="checkbox" id="sShowNext"> Next Service</label>
+              </div>
+              <div style="margin-top:10px;"><label class="lbl">Terms &amp; Conditions</label><textarea id="sTerms" rows="3"></textarea></div>
+              <div style="margin-top:8px;"><label class="lbl">Common Complaints (comma separated)</label><textarea id="sCompList" rows="2"></textarea></div>
+              <div class="row" style="margin-top:12px;">
+                <button class="btn btn-pri" onclick="saveAllSettings()">Save Settings</button>
+                <button class="btn btn-ok" onclick="testPrintLayout()">Preview Invoice</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="m-labour" class="hidden">
+            <div class="card">
+              <div class="card-hdr"><h3>Add / Edit Labour Rate</h3></div>
+              <input type="hidden" id="lId">
+              <div class="grid">
+                <div><label class="lbl">Service Name *</label><input id="lName" placeholder="e.g. General Service"></div>
+                <div><label class="lbl">Category</label><input id="lCat" placeholder="Service / Brake / AC"></div>
+                <div><label class="lbl">Seg A</label><input type="number" id="lA" placeholder="0"></div>
+                <div><label class="lbl">Seg B</label><input type="number" id="lB" placeholder="0"></div>
+                <div><label class="lbl">Seg C</label><input type="number" id="lC" placeholder="0"></div>
+                <div><label class="lbl">Seg D</label><input type="number" id="lD" placeholder="0"></div>
+                <div><label class="lbl">Luxury</label><input type="number" id="lLux" placeholder="0"></div>
+              </div>
+              <div class="row" style="margin-top:10px;">
+                <button class="btn btn-pri" onclick="submitLabour()">+ Save Labour</button>
+                <button class="btn btn-out" onclick="resetLabourForm()">Clear</button>
+              </div>
+            </div>
+            <div class="card">
+              <input id="labSearch" placeholder="Search labour..." oninput="renderLabourMaster()" style="margin-bottom:10px;">
+              <div class="tbl-wrap" id="labTable"></div>
+            </div>
+          </div>
+
+          <div id="m-import" class="hidden">
+            <div class="card">
+              <div class="card-hdr"><h3>Import Parts &amp; Oils (CSV)</h3></div>
+              <div class="mut" style="margin-bottom:8px;">Select one or more CSV files (Name, Sale Price, Purchase Price, Category, Stock).</div>
+              <div class="row">
+                <input type="file" id="csvPartsFile" accept=".csv" multiple style="width:auto;">
+                <button class="btn btn-pri" onclick="importPartsCSV()">Import Parts</button>
+              </div>
+              <div id="csvPartsStatus" class="mut" style="margin-top:8px;font-weight:700;"></div>
+            </div>
+            <div class="card">
+              <div class="card-hdr"><h3>Import Segment Labour Rates (CSV)</h3></div>
+              <div class="mut" style="margin-bottom:8px;">Columns: Service Name, Category, Seg A, Seg B, Seg C, Seg D, Luxury.</div>
+              <div class="row">
+                <input type="file" id="csvLabourFile" accept=".csv" style="width:auto;">
+                <button class="btn btn-pri" onclick="importLabourCSV()">Import Labour</button>
+              </div>
+              <div id="csvLabourStatus" class="mut" style="margin-top:8px;font-weight:700;"></div>
+            </div>
+          </div>
+
+          <div id="m-mech" class="hidden">
+            <div class="card">
+              <div class="card-hdr"><h3>Mechanics</h3></div>
+              <div class="grid">
+                <input id="mName" placeholder="Name *">
+                <input id="mPhone" placeholder="Phone">
+                <input id="mRole" placeholder="Speciality">
+                <button class="btn btn-pri" onclick="submitMech()">+ Add Mechanic</button>
+              </div>
+              <div class="tbl-wrap" id="mechTable" style="margin-top:10px;"></div>
+            </div>
+            <div class="card">
+              <div class="card-hdr"><h3>Security &amp; Sync Connection</h3></div>
+              <div class="grid">
+                <input type="password" inputmode="numeric" id="oldPin" placeholder="Current PIN">
+                <input type="password" inputmode="numeric" id="newPin" maxlength="6" placeholder="New PIN (4-6 digits)">
+                <button class="btn btn-pri" onclick="doChangePin()">Change PIN</button>
+              </div>
+              <div class="row" style="margin-top:12px;">
+                <input id="sApiUrl" placeholder="Google Apps Script /exec URL" style="flex:1;">
+                <button class="btn btn-out" onclick="updateApiUrl()">Update API URL</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- MOBILE BOTTOM BAR -->
+    <nav class="bottom-nav">
+      <button class="bnav-btn active" data-tab="home" onclick="goTab('home')"><span class="ico">⌂</span><span>Home</span></button>
+      <button class="bnav-btn" data-tab="inventory" onclick="goTab('inventory')"><span class="ico">◫</span><span>Stock</span></button>
+      <button class="bnav-btn" data-tab="khata" onclick="goTab('khata')"><span class="ico">₹</span><span>Khata</span></button>
+      <button class="bnav-btn" data-tab="reports" onclick="goTab('reports')"><span class="ico">▤</span><span>Reports</span></button>
+      <button class="bnav-btn" data-tab="settings" onclick="goTab('settings')"><span class="ico">⚙</span><span>Settings</span></button>
+    </nav>
+  </div>
+
+  <!-- ==================== MODAL: JOB CARD ==================== -->
+  <div id="jobModal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="modal-hdr"><h3 id="jmTitle">New Job Card</h3><button class="btn btn-out btn-sm" onclick="closeModal('jobModal')">Close</button></div>
+      <input type="hidden" id="jId"><input type="hidden" id="jCustId">
+      <div class="grid" style="margin-bottom:10px;">
+        <div><label class="lbl">Job Card No. (Blank = Auto)</label><input id="jNo" placeholder="Auto or Physical Card No."></div>
+        <div><label class="lbl">Date</label><input type="date" id="jDate"></div>
+      </div>
+
+      <div class="sec-box">
+        <div style="font-weight:800;font-size:13px;margin-bottom:8px;">1. Customer Details</div>
+        <div class="grid">
+          <div class="ac-wrap"><label class="lbl">Customer Name *</label><input id="jCName" autocomplete="off" oninput="searchCust('name')" placeholder="Search or enter name"><div id="acCustName" class="ac-list hidden"></div></div>
+          <div class="ac-wrap"><label class="lbl">Phone *</label><input id="jCPhone" autocomplete="off" oninput="searchCust('phone')" placeholder="10-digit mobile"><div id="acCustPhone" class="ac-list hidden"></div></div>
+          <div><label class="lbl">Address</label><input id="jCAddr" placeholder="Area / City"></div>
+          <div><label class="lbl">DOB</label><input type="date" id="jCDob"></div>
+        </div>
+        <div id="custCarsBar" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="sec-box">
+        <div style="font-weight:800;font-size:13px;margin-bottom:8px;">2. Vehicle Details</div>
+        <div class="grid">
+          <div class="ac-wrap"><label class="lbl">Car Number *</label><input id="jCarNo" style="text-transform:uppercase;font-weight:700;" autocomplete="off" oninput="searchCar()" placeholder="GJ05AB1234"><div id="acCar" class="ac-list hidden"></div></div>
+          <div><label class="lbl">Make</label><input id="jMake" placeholder="Maruti / Hyundai / VW" oninput="autoDetectSeg()"></div>
+          <div><label class="lbl">Model *</label><input id="jModel" placeholder="Swift / i20 / Creta" oninput="autoDetectSeg()"></div>
+          <div><label class="lbl">Segment (Auto)</label><select id="jSeg"><option value="A">Seg A (Hatchback)</option><option value="B">Seg B (Compact)</option><option value="C">Seg C (Sedan / SUV)</option><option value="D">Seg D (Large SUV)</option><option value="LUX">Luxury / EV</option></select></div>
+          <div><label class="lbl">Fuel Type</label><select id="jFuel"><option>Petrol</option><option>Diesel</option><option>CNG</option><option>Petrol+CNG</option><option>EV</option><option>Hybrid</option></select></div>
+          <div><label class="lbl">Colour</label><input id="jColour" placeholder="White / Silver"></div>
+          <div><label class="lbl">Odometer (KM) <span id="lastKmHint" style="color:var(--pri);"></span></label><input type="number" id="jKm" placeholder="Current KM"></div>
+        </div>
+        <div class="row" style="margin-top:10px;justify-content:space-between;">
+          <div>
+            <label class="lbl">Fuel Level</label>
+            <div class="row" id="fuelBtns">
+              <button type="button" class="fuel-btn" onclick="pickFuel('E',this)">E</button>
+              <button type="button" class="fuel-btn" onclick="pickFuel('1/4',this)">1/4</button>
+              <button type="button" class="fuel-btn" onclick="pickFuel('1/2',this)">1/2</button>
+              <button type="button" class="fuel-btn" onclick="pickFuel('3/4',this)">3/4</button>
+              <button type="button" class="fuel-btn" onclick="pickFuel('Full',this)">Full</button>
+            </div>
+          </div>
+          <div>
+            <label class="lbl">Vehicle Inventory Check</label>
+            <div class="row">
+              <label class="chk-inline"><input type="checkbox" class="chk-item" value="Stepney"> Stepney</label>
+              <label class="chk-inline"><input type="checkbox" class="chk-item" value="Jack"> Jack</label>
+              <label class="chk-inline"><input type="checkbox" class="chk-item" value="Toolkit"> Toolkit</label>
+              <label class="chk-inline"><input type="checkbox" class="chk-item" value="Matting"> Matting</label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-box">
+        <div style="font-weight:800;font-size:13px;margin-bottom:8px;">3. Customer Complaints</div>
+        <datalist id="compSuggest"></datalist>
+        <div id="compList"></div>
+        <div style="margin-top:8px;"><label class="lbl">Extra Note</label><textarea id="jNote" rows="2" placeholder="Additional remarks..."></textarea></div>
+      </div>
+
+      <div class="sec-box">
+        <div style="font-weight:800;font-size:13px;margin-bottom:8px;">4. Work Schedule &amp; Mechanic</div>
+        <div class="row" style="margin-bottom:10px;gap:16px;">
+          <label class="chk-inline"><input type="radio" name="startMode" value="NOW" checked onchange="toggleStartMode()"> Start Now (WIP)</label>
+          <label class="chk-inline"><input type="radio" name="startMode" value="LATER" onchange="toggleStartMode()"> Schedule Later (Pending)</label>
+        </div>
+        <div id="mechPickBox"><label class="lbl">Assign Mechanic(s)</label><div id="jMechChecks" class="row"></div></div>
+        <div id="schedBox" class="hidden"><label class="lbl">Reminder Date &amp; Time</label><input type="datetime-local" id="jSched" style="max-width:260px;"></div>
+      </div>
+
+      <div class="row" style="justify-content:flex-end;">
+        <button class="btn btn-out" onclick="closeModal('jobModal')">Cancel</button>
+        <button class="btn btn-pri" onclick="submitJobCard(false)">Save Job Card</button>
+        <button class="btn btn-ok" onclick="submitJobCard(true)">Save &amp; Print Mechanic Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: BILLING / ESTIMATE / SALE ==================== -->
+  <div id="billModal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="modal-hdr"><h3 id="bmTitle">Billing</h3><button class="btn btn-out btn-sm" onclick="closeModal('billModal')">Close</button></div>
+      <input type="hidden" id="bId"><input type="hidden" id="bDocType">
+
+      <div class="grid" style="margin-bottom:10px;">
+        <div><label class="lbl">Bill / Est No.</label><input id="bJobNo" placeholder="Auto"></div>
+        <div><label class="lbl">Date</label><input type="date" id="bDate"></div>
+        <div class="ac-wrap"><label class="lbl">Customer</label><input id="bCName" oninput="searchBillCust()" placeholder="Walk-in / Name"><div id="acBillCust" class="ac-list hidden"></div></div>
+        <div><label class="lbl">Phone</label><input id="bCPhone" placeholder="Mobile"></div>
+        <div><label class="lbl">Car No.</label><input id="bCarNo" style="text-transform:uppercase;" placeholder="GJ05..." oninput="fillBillCar()"></div>
+        <div><label class="lbl">Model</label><input id="bModel" placeholder="Model" oninput="autoDetectBillSeg()"></div>
+        <div><label class="lbl">Segment</label><select id="bSeg"><option value="A">Seg A</option><option value="B">Seg B</option><option value="C">Seg C</option><option value="D">Seg D</option><option value="LUX">Luxury</option></select></div>
+        <div><label class="lbl">Odometer</label><input type="number" id="bKm" placeholder="KM"></div>
+      </div>
+
+      <div id="bCompRef" class="hidden" style="background:#fefce8;border:1px solid #fde047;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12.5px;"></div>
+
+      <!-- Parts Section -->
+      <div class="sec-box">
+        <div class="card-hdr" style="margin-bottom:8px;">
+          <h3 style="color:var(--pri);">Spare Parts &amp; Oils</h3>
+          <span class="mut">New items auto-save to Inventory</span>
+        </div>
+        <div class="row" style="margin-bottom:10px;">
+          <div class="ac-wrap" style="flex:2;min-width:200px;">
+            <input id="partSearchIn" autocomplete="off" placeholder="Search part/oil (e.g. oi fi i20) or type new..." oninput="showPartAC()" onkeydown="if(event.key==='Enter') addManualPart()">
+            <div id="partAC" class="ac-list hidden"></div>
+          </div>
+          <input type="number" id="partQtyIn" value="1" step="0.5" placeholder="Qty" style="width:72px;">
+          <input type="number" id="partRateIn" placeholder="Rate" style="width:92px;">
+          <button class="btn btn-pri btn-sm" onclick="addManualPart()">+ Add</button>
+        </div>
+        <div id="bPartsList"></div>
+      </div>
+
+      <!-- Labour Section -->
+      <div id="bLabourSec" class="sec-box">
+        <div class="card-hdr" style="margin-bottom:8px;">
+          <h3 style="color:#6d28d9;">Labour &amp; Services</h3>
+          <span class="mut">Auto segment rate • New work auto-saves</span>
+        </div>
+        <div class="row" style="margin-bottom:10px;">
+          <div class="ac-wrap" style="flex:2;min-width:200px;">
+            <input id="labSearchIn" autocomplete="off" placeholder="Search service (e.g. gen ser, br pad)..." oninput="showLabAC()" onkeydown="if(event.key==='Enter') addManualLabour()">
+            <div id="labAC" class="ac-list hidden"></div>
+          </div>
+          <input type="number" id="labRateIn" placeholder="Charge" style="width:100px;">
+          <button class="btn btn-pri btn-sm" onclick="addManualLabour()">+ Add</button>
+        </div>
+        <div id="bLabList"></div>
+      </div>
+
+      <!-- Payment & Totals -->
+      <div class="grid-2">
+        <div class="sec-box" style="margin:0;">
+          <div style="font-weight:800;font-size:13px;margin-bottom:8px;">Payment &amp; Status</div>
+          <div class="grid">
+            <div><label class="lbl">Cash Now</label><input type="number" id="bPayCash" placeholder="0" oninput="recalcBill()"></div>
+            <div><label class="lbl">UPI / Bank Now</label><input type="number" id="bPayUpi" placeholder="0" oninput="recalcBill()"></div>
+            <div><label class="lbl">Next Service KM</label><input id="bNextKm" placeholder="KM"></div>
+            <div><label class="lbl">Next Service Date</label><input type="date" id="bNextDate"></div>
+          </div>
+          <div style="margin-top:8px;">
+            <label class="lbl">Status</label>
+            <select id="bStatus">
+              <option value="WIP">Work In Progress (Draft)</option>
+              <option value="READY">Ready for Delivery (Final)</option>
+              <option value="DELIVERED">Delivered (Completed)</option>
+              <option value="ESTIMATE">Estimate Only</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="sec-box" style="margin:0;">
+          <table>
+            <tr><td>Parts Subtotal</td><td class="txt-r"><b id="totParts">₹0</b></td></tr>
+            <tr><td>Labour Subtotal</td><td class="txt-r"><b id="totLab">₹0</b></td></tr>
+            <tr>
+              <td>Common Discount</td>
+              <td class="txt-r">
+                <div class="row" style="justify-content:flex-end;gap:4px;">
+                  <input type="number" id="bComDiscVal" value="0" oninput="recalcBill()" style="width:72px;padding:4px 6px;">
+                  <select id="bComDiscType" onchange="recalcBill()" style="width:56px;padding:4px;"><option value="RS">₹</option><option value="PCT">%</option></select>
+                </div>
+              </td>
+            </tr>
+            <tr><td style="font-size:15px;"><b>Grand Total</b></td><td class="txt-r" style="font-size:16px;color:var(--pri);"><b id="totGrand">₹0</b></td></tr>
+            <tr><td>Earlier Paid</td><td class="txt-r" id="totEarlier">₹0</td></tr>
+            <tr><td><b>Balance Due</b></td><td class="txt-r" style="color:var(--err);"><b id="totBal">₹0</b></td></tr>
+          </table>
+        </div>
+      </div>
+
+      <div class="row" style="justify-content:flex-end;margin-top:14px;">
+        <button class="btn btn-out" onclick="closeModal('billModal')">Close</button>
+        <button class="btn btn-out hidden" id="btnEstToJob" onclick="convertEstToJob()">Convert to Job Card</button>
+        <button class="btn btn-warn" onclick="saveBill('ESTIMATE')">Save Estimate</button>
+        <button class="btn btn-pri" onclick="saveBill(null)">Save Bill</button>
+        <button class="btn btn-ok" onclick="saveBill('PREVIEW')">Save &amp; Share / Print</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== SMALL MODALS ==================== -->
+  <div id="payModal" class="modal-bg hidden">
+    <div class="modal modal-sm">
+      <div class="modal-hdr"><h3 id="pmTitle">Payment</h3><button class="btn btn-out btn-sm" onclick="closeModal('payModal')">Close</button></div>
+      <input type="hidden" id="pmType">
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div><label class="lbl">Date</label><input type="date" id="pmDate"></div>
+        <div id="pmRefTypeWrap" class="hidden"><label class="lbl">Category</label><select id="pmRefType" onchange="togglePayOutFields()"><option value="SUPPLIER">Supplier Payment</option><option value="EXPENSE">Workshop Expense</option></select></div>
+        <div id="pmJobWrap"><label class="lbl">Link to Job / Bill (Optional)</label><select id="pmJobSel" onchange="onPayJobChange()"></select></div>
+        <div><label class="lbl" id="pmPartyLbl">Party Name *</label><input id="pmParty" placeholder="Name"></div>
+        <div id="pmSupPhoneWrap" class="hidden"><label class="lbl">Supplier Phone</label><input id="pmSupPhone"></div>
+        <div class="grid">
+          <div><label class="lbl">Amount *</label><input type="number" id="pmAmt" placeholder="0"></div>
+          <div><label class="lbl">Mode</label><select id="pmMode"><option>Cash</option><option>UPI</option><option>Bank</option></select></div>
+        </div>
+        <div><label class="lbl">Note</label><input id="pmNote" placeholder="Remark"></div>
+        <button class="btn btn-pri" onclick="submitPayment()">Save Payment</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="supModal" class="modal-bg hidden">
+    <div class="modal modal-sm">
+      <div class="modal-hdr"><h3>Add Supplier Credit Bill</h3><button class="btn btn-out btn-sm" onclick="closeModal('supModal')">Close</button></div>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div><label class="lbl">Date</label><input type="date" id="sbDate"></div>
+        <div><label class="lbl">Supplier Name *</label><input id="sbName" list="supNamesList" placeholder="Shop Name"><datalist id="supNamesList"></datalist></div>
+        <div><label class="lbl">Phone</label><input id="sbPhone"></div>
+        <div><label class="lbl">Bill Amount *</label><input type="number" id="sbAmt"></div>
+        <div><label class="lbl">Bill No. / Note</label><input id="sbNote"></div>
+        <button class="btn btn-pri" onclick="submitSupBill()">Save Bill</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="partyModal" class="modal-bg hidden">
+    <div class="modal modal-sm">
+      <div class="modal-hdr"><h3 id="ptModalTitle">Edit Party</h3><button class="btn btn-out btn-sm" onclick="closeModal('partyModal')">Close</button></div>
+      <input type="hidden" id="ptId">
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div><label class="lbl">Full Name *</label><input id="ptName"></div>
+        <div><label class="lbl">Phone</label><input id="ptPhone"></div>
+        <div><label class="lbl">Address</label><textarea id="ptAddr" rows="2"></textarea></div>
+        <div><label class="lbl">DOB</label><input type="date" id="ptDob"></div>
+        <button class="btn btn-pri" onclick="submitPartyEdit()">Save Party</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="vehModal" class="modal-bg hidden">
+    <div class="modal modal-sm">
+      <div class="modal-hdr"><h3>Edit Vehicle</h3><button class="btn btn-out btn-sm" onclick="closeModal('vehModal')">Close</button></div>
+      <input type="hidden" id="vCustId">
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div><label class="lbl">Car Number</label><input id="vCarNo" readonly style="background:#f1f5f9;"></div>
+        <div><label class="lbl">Make</label><input id="vMake"></div>
+        <div><label class="lbl">Model</label><input id="vModel"></div>
+        <div><label class="lbl">Segment</label><select id="vSeg"><option value="A">Seg A</option><option value="B">Seg B</option><option value="C">Seg C</option><option value="D">Seg D</option><option value="LUX">Luxury</option></select></div>
+        <div><label class="lbl">Fuel Type</label><select id="vFuel"><option>Petrol</option><option>Diesel</option><option>CNG</option><option>Petrol+CNG</option><option>EV</option><option>Hybrid</option></select></div>
+        <div><label class="lbl">Colour</label><input id="vColour"></div>
+        <button class="btn btn-pri" onclick="submitVehEdit()">Save Vehicle</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="startModal" class="modal-bg hidden">
+    <div class="modal modal-sm">
+      <div class="modal-hdr"><h3>Start Work — Assign Mechanic</h3><button class="btn btn-out btn-sm" onclick="closeModal('startModal')">Close</button></div>
+      <input type="hidden" id="swJobId">
+      <div id="swMechChecks" class="row" style="margin-bottom:14px;"></div>
+      <button class="btn btn-ok" style="width:100%;" onclick="confirmStartWork()">Move to Work In Progress</button>
+    </div>
+  </div>
+
+  <!-- LIVE PRINT & IMAGE SHARE PREVIEW MODAL -->
+  <div id="previewModal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="modal-hdr">
+        <h3 id="prevTitle">Invoice Preview</h3>
+        <div class="row">
+          <button class="btn btn-ok btn-sm" id="btnShareImg" onclick="shareBillImage()">Share Image (WA)</button>
+          <button class="btn btn-pri btn-sm" onclick="doDirectPrint()">Print / PDF</button>
+          <button class="btn btn-out btn-sm" onclick="closeModal('previewModal')">Close</button>
+        </div>
+      </div>
+      <div id="previewBody" style="overflow-x:auto;background:#e2e8f0;padding:12px;border-radius:10px;"></div>
+    </div>
+  </div>
+
+  <div id="printArea"></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./print.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
