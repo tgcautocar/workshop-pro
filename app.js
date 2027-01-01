@@ -1109,13 +1109,68 @@ function addManualLabour() {
   renderBillLines();
 }
 
+let _dragKind = '';
+let _dragIdx = -1;
+
+function movePart(idx, dir) {
+  const target = idx + dir;
+  if (target < 0 || target >= billParts.length) return;
+  const tmp = billParts[idx];
+  billParts[idx] = billParts[target];
+  billParts[target] = tmp;
+  renderBillLines();
+}
+
+function moveLab(idx, dir) {
+  const target = idx + dir;
+  if (target < 0 || target >= billLabour.length) return;
+  const tmp = billLabour[idx];
+  billLabour[idx] = billLabour[target];
+  billLabour[target] = tmp;
+  renderBillLines();
+}
+
+function onLineDragStart(kind, idx, ev) {
+  _dragKind = kind;
+  _dragIdx = idx;
+  if (ev && ev.dataTransfer) { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', String(idx)); }
+}
+
+function onLineDragOver(kind, idx, ev) {
+  if (_dragKind !== kind || _dragIdx === idx) return;
+  ev.preventDefault();
+  ev.currentTarget.classList.add('drag-over');
+}
+
+function onLineDragLeave(ev) {
+  ev.currentTarget.classList.remove('drag-over');
+}
+
+function onLineDrop(kind, idx, ev) {
+  ev.preventDefault();
+  ev.currentTarget.classList.remove('drag-over');
+  if (_dragKind !== kind || _dragIdx < 0 || _dragIdx === idx) return;
+  const arr = kind === 'part' ? billParts : billLabour;
+  const [moved] = arr.splice(_dragIdx, 1);
+  arr.splice(idx, 0, moved);
+  _dragKind = ''; _dragIdx = -1;
+  renderBillLines();
+}
+
 function renderBillLines() {
   document.getElementById('bPartsList').innerHTML = billParts.length ? billParts.map((p, i) => {
     const net = calcLineNet(p.qty, p.rate, p.discVal, p.discType);
-    return `<div class="line-card">
-      <div class="row" style="justify-content:space-between;">
-        <input value="${esc(p.name)}" onchange="billParts[${i}].name=this.value" style="flex:1;font-weight:700;">
-        <button class="btn btn-err btn-sm" onclick="billParts.splice(${i},1);renderBillLines()">Remove</button>
+    const isFirst = i === 0;
+    const isLast = i === billParts.length - 1;
+    return `<div class="line-card" draggable="true" ondragstart="onLineDragStart('part',${i},event)" ondragover="onLineDragOver('part',${i},event)" ondragleave="onLineDragLeave(event)" ondrop="onLineDrop('part',${i},event)">
+      <div class="row" style="justify-content:space-between;gap:6px;">
+        <span class="line-num" title="Drag or use arrows to reorder">#${i + 1}</span>
+        <div class="row" style="gap:3px;flex-wrap:nowrap;">
+          <button type="button" class="btn-ord" title="Move Up" ${isFirst ? 'disabled' : ''} onclick="movePart(${i},-1)">▲</button>
+          <button type="button" class="btn-ord" title="Move Down" ${isLast ? 'disabled' : ''} onclick="movePart(${i},1)">▼</button>
+        </div>
+        <input value="${esc(p.name)}" onchange="billParts[${i}].name=this.value" style="flex:1;min-width:150px;font-weight:700;">
+        <button type="button" class="btn btn-err btn-sm" onclick="billParts.splice(${i},1);renderBillLines()">Remove</button>
       </div>
       <div class="line-grid">
         <div><label class="lbl">Qty</label><input type="number" step="0.5" value="${p.qty}" oninput="billParts[${i}].qty=Number(this.value)||0;recalcBill()"></div>
@@ -1133,10 +1188,17 @@ function renderBillLines() {
 
   document.getElementById('bLabList').innerHTML = billLabour.length ? billLabour.map((l, i) => {
     const net = calcLineNet(1, l.rate, l.discVal, l.discType);
-    return `<div class="line-card">
-      <div class="row" style="justify-content:space-between;">
-        <input value="${esc(l.name)}" onchange="billLabour[${i}].name=this.value" style="flex:1;font-weight:700;">
-        <button class="btn btn-err btn-sm" onclick="billLabour.splice(${i},1);renderBillLines()">Remove</button>
+    const isFirst = i === 0;
+    const isLast = i === billLabour.length - 1;
+    return `<div class="line-card" draggable="true" ondragstart="onLineDragStart('lab',${i},event)" ondragover="onLineDragOver('lab',${i},event)" ondragleave="onLineDragLeave(event)" ondrop="onLineDrop('lab',${i},event)">
+      <div class="row" style="justify-content:space-between;gap:6px;">
+        <span class="line-num" title="Drag or use arrows to reorder">#${i + 1}</span>
+        <div class="row" style="gap:3px;flex-wrap:nowrap;">
+          <button type="button" class="btn-ord" title="Move Up" ${isFirst ? 'disabled' : ''} onclick="moveLab(${i},-1)">▲</button>
+          <button type="button" class="btn-ord" title="Move Down" ${isLast ? 'disabled' : ''} onclick="moveLab(${i},1)">▼</button>
+        </div>
+        <input value="${esc(l.name)}" onchange="billLabour[${i}].name=this.value" style="flex:1;min-width:150px;font-weight:700;">
+        <button type="button" class="btn btn-err btn-sm" onclick="billLabour.splice(${i},1);renderBillLines()">Remove</button>
       </div>
       <div class="line-grid" style="grid-template-columns:repeat(3,1fr);">
         <div><label class="lbl">Charge (₹)</label><input type="number" value="${l.rate}" oninput="billLabour[${i}].rate=Number(this.value)||0;recalcBill()"></div>
@@ -1859,18 +1921,95 @@ function updateApiUrl() {
   syncNow(false);
 }
 
+let labCatFilter = 'ALL';
+let selectedLabIds = new Set();
+
+function setLabCatFilter(cat) {
+  labCatFilter = cat;
+  selectedLabIds.clear();
+  renderLabourMaster();
+}
+
+function toggleLabSel(id, checked) {
+  if (checked) selectedLabIds.add(id);
+  else selectedLabIds.delete(id);
+  const btn = document.getElementById('btnDelSelLabs');
+  if (btn) {
+    btn.textContent = 'Delete Selected (' + selectedLabIds.size + ')';
+    btn.classList.toggle('hidden', selectedLabIds.size === 0);
+  }
+}
+
+function toggleAllVisibleLabs(checked) {
+  document.querySelectorAll('.lab-chk').forEach(cb => {
+    cb.checked = checked;
+    const id = cb.getAttribute('data-id');
+    if (checked) selectedLabIds.add(id); else selectedLabIds.delete(id);
+  });
+  const btn = document.getElementById('btnDelSelLabs');
+  if (btn) {
+    btn.textContent = 'Delete Selected (' + selectedLabIds.size + ')';
+    btn.classList.toggle('hidden', selectedLabIds.size === 0);
+  }
+}
+
+function deleteSelectedLabs() {
+  const ids = Array.from(selectedLabIds);
+  if (!ids.length) return;
+  if (!confirm('Delete ' + ids.length + ' selected service(s)?')) return;
+  const idSet = new Set(ids);
+  DB.labour = DB.labour.filter(x => !idSet.has(x.id));
+  selectedLabIds.clear();
+  ids.forEach(id => enqueue('deleteLabour', [id]));
+  renderLabourMaster();
+  toast('Deleted ' + ids.length + ' service(s).');
+}
+
 function renderLabourMaster() {
   const q = (document.getElementById('labSearch').value || '').trim();
-  const list = q ? DB.labour.filter(l => katkaScore(q, l.name + ' ' + l.category, []) > 0) : DB.labour;
-  document.getElementById('labTable').innerHTML = list.length ? `<table>
-    <tr><th>Service</th><th>Category</th><th>Seg A</th><th>Seg B</th><th>Seg C</th><th>Seg D</th><th>Lux</th><th></th></tr>
-    ${list.map(l => `<tr><td><b>${esc(l.name)}</b></td><td>${esc(l.category)}</td><td>${l.rateA}</td><td>${l.rateB}</td><td>${l.rateC}</td><td>${l.rateD}</td><td>${l.rateLux}</td>
-    <td><button class="btn btn-out btn-sm" onclick="editLab('${l.id}')">Edit</button> <button class="btn btn-err btn-sm" onclick="delLab('${l.id}')">Del</button></td></tr>`).join('')}
-  </table>` : '<div class="mut">No labour rates configured.</div>';
+  const cats = [...new Set(DB.labour.map(l => l.category || 'General'))].sort();
+  if (labCatFilter !== 'ALL' && !cats.includes(labCatFilter)) labCatFilter = 'ALL';
+
+  let list = DB.labour.filter(l => labCatFilter === 'ALL' || (l.category || 'General') === labCatFilter);
+  if (q) list = list.filter(l => katkaScore(q, l.name + ' ' + l.category, []) > 0);
+
+  const editId = (document.getElementById('lId') && document.getElementById('lId').value) || '';
+  const editBanner = editId ? `<div class="edit-banner"><span>Editing Service: ${esc(document.getElementById('lName').value)} — Update fields above and click "+ Save Labour"</span><button class="btn btn-out btn-sm" onclick="resetLabourForm()">Cancel Edit</button></div>` : '';
+
+  const toolbar = `<div class="row" style="justify-content:space-between;margin-bottom:10px;">
+    <div class="row" style="gap:6px;">
+      <select onchange="setLabCatFilter(this.value)" style="width:auto;padding:6px 10px;font-size:12.5px;">
+        <option value="ALL" ${labCatFilter === 'ALL' ? 'selected' : ''}>All Categories (${DB.labour.length})</option>
+        ${cats.map(c => `<option value="${esc(c)}" ${labCatFilter === c ? 'selected' : ''}>${esc(c)} (${DB.labour.filter(x => (x.category || 'General') === c).length})</option>`).join('')}
+      </select>
+      <span class="mut">Showing ${list.length} service(s)</span>
+    </div>
+    <div class="row">
+      <button id="btnDelSelLabs" class="btn btn-err btn-sm ${selectedLabIds.size ? '' : 'hidden'}" onclick="deleteSelectedLabs()">Delete Selected (${selectedLabIds.size})</button>
+    </div>
+  </div>`;
+
+  document.getElementById('labTable').innerHTML = editBanner + toolbar + (list.length ? `<table>
+    <tr>
+      <th style="width:32px;"><input type="checkbox" style="width:auto;" onchange="toggleAllVisibleLabs(this.checked)"></th>
+      <th>Service</th><th>Category</th><th>Actions</th><th>Seg A</th><th>Seg B</th><th>Seg C</th><th>Seg D</th><th>Lux</th>
+    </tr>
+    ${list.map(l => `<tr style="${l.id === editId ? 'background:#eff6ff;' : ''}">
+      <td><input type="checkbox" class="lab-chk" data-id="${esc(l.id)}" style="width:auto;" ${selectedLabIds.has(l.id) ? 'checked' : ''} onchange="toggleLabSel('${esc(l.id)}', this.checked)"></td>
+      <td><b>${esc(l.name)}</b></td>
+      <td><span class="badge">${esc(l.category)}</span></td>
+      <td style="white-space:nowrap;">
+        <button class="btn btn-pri btn-sm" onclick="editLab('${esc(l.id)}')">Edit</button>
+        <button class="btn btn-err btn-sm" onclick="delLab('${esc(l.id)}')">Del</button>
+      </td>
+      <td>${l.rateA}</td><td>${l.rateB}</td><td>${l.rateC}</td><td>${l.rateD}</td><td>${l.rateLux}</td>
+    </tr>`).join('')}
+  </table>` : '<div class="mut">No labour rates found.</div>');
 }
 
 function submitLabour() {
   const id = document.getElementById('lId').value || ('L' + Date.now());
+  const isEdit = !!document.getElementById('lId').value;
   const l = {
     id, name: document.getElementById('lName').value.trim(), category: document.getElementById('lCat').value.trim() || 'General',
     rateA: Number(document.getElementById('lA').value) || 0, rateB: Number(document.getElementById('lB').value) || 0,
@@ -1883,7 +2022,7 @@ function submitLabour() {
   resetLabourForm();
   renderLabourMaster();
   enqueue('saveLabour', [l]);
-  toast('Labour rate saved.');
+  toast(isEdit ? 'Service updated.' : 'Service added.');
 }
 
 function editLab(id) {
@@ -1897,17 +2036,25 @@ function editLab(id) {
   document.getElementById('lC').value = l.rateC;
   document.getElementById('lD').value = l.rateD;
   document.getElementById('lLux').value = l.rateLux;
+  renderLabourMaster();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  setTimeout(() => { const el = document.getElementById('lName'); if (el) el.focus(); }, 250);
+  toast('Loaded "' + l.name + '" above for editing.');
 }
 
 function resetLabourForm() {
   ['lId','lName','lCat','lA','lB','lC','lD','lLux'].forEach(i => document.getElementById(i).value = '');
+  renderLabourMaster();
 }
 
 function delLab(id) {
-  if (!confirm('Delete this labour rate?')) return;
+  const l = DB.labour.find(x => x.id === id);
+  if (!confirm('Delete service "' + (l ? l.name : id) + '"?')) return;
   DB.labour = DB.labour.filter(x => x.id !== id);
+  selectedLabIds.delete(id);
   renderLabourMaster();
   enqueue('deleteLabour', [id]);
+  toast('Service deleted.');
 }
 
 function renderMechanics() {

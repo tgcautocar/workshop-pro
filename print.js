@@ -170,7 +170,7 @@ function buildInvoiceHTML(j, isEst) {
   const thR = `background:${col};color:#ffffff;font-weight:700;padding:6.5px 7px;text-align:right;border:none;white-space:nowrap;`;
   const subRowTd = `padding:6px 7px;border-top:1.5px solid #64748b;border-bottom:1.5px solid #64748b;font-weight:800;background:#f8fafc;`;
 
-  return `<div class="inv-root" style="background:#ffffff;color:#000000;width:${isA5 ? '560px' : '760px'};margin:0 auto;padding:${isA5 ? '18px' : '26px 28px'};font-family:Arial,Helvetica,sans-serif;font-size:${fz};line-height:1.42;border:1px solid #e2e8f0;">
+  return `<div class="inv-root${isA5 ? ' a5-mode' : ''}" style="font-size:${fz};">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;padding-bottom:10px;border-bottom:1.5px solid #cbd5e1;">
       <div style="flex:1;">
         <div style="font-size:20px;font-weight:800;color:#000;margin-bottom:2px;">${esc(s.companyName || 'My Auto Workshop')}</div>
@@ -252,7 +252,8 @@ function buildInvoiceHTML(j, isEst) {
         </tbody>
       </table>` : ''}
 
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin-top:12px;">
+    <div class="inv-keep-together">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin-top:14px;">
       <div style="flex:1.15;font-size:11px;color:#111827;">
         <div style="font-weight:800;margin-bottom:2px;">Amount In Words</div>
         <div style="font-weight:600;margin-bottom:9px;">${esc(numToIndianWords(j.grandTotal))}</div>
@@ -299,13 +300,14 @@ function buildInvoiceHTML(j, isEst) {
           <div style="border-top:1px solid #64748b;padding-top:3px;font-size:11px;font-weight:700;">Authorized Signatory</div>
         </div>` : ''}
     </div>
+    </div>
   </div>`;
 }
 
 // ========== MECHANIC COPY (CUSTOMER PRIVACY PROTECTED) ==========
 function buildMechanicHTML(j) {
   const s = DB.settings || {};
-  return `<div class="inv-root" style="background:#ffffff;color:#000000;width:760px;margin:0 auto;padding:24px 26px;font-family:Arial,Helvetica,sans-serif;font-size:12.5px;line-height:1.45;border:1px solid #cbd5e1;">
+  return `<div class="inv-root" style="font-size:12.5px;">
     <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:12px;">
       <div>
         <div style="font-size:19px;font-weight:800;">${esc(s.companyName || 'Workshop')}</div>
@@ -409,9 +411,18 @@ function testPrintLayout() {
 function doDirectPrint() {
   const area = document.getElementById('printArea');
   area.innerHTML = lastPrintHTML;
+  const hadModalOpen = document.body.classList.contains('modal-open');
+  document.body.classList.remove('modal-open');
+
+  const restore = () => {
+    if (hadModalOpen && anyModalOpen()) document.body.classList.add('modal-open');
+    window.removeEventListener('afterprint', restore);
+  };
+  window.addEventListener('afterprint', restore);
+
   const imgs = Array.from(area.querySelectorAll('img'));
-  Promise.all(imgs.map(im => im.complete ? Promise.resolve() : new Promise(r => { im.onload = r; im.onerror = r; setTimeout(r, 900); })))
-    .then(() => setTimeout(() => window.print(), 150));
+  Promise.all(imgs.map(im => im.complete ? Promise.resolve() : new Promise(r => { im.onload = r; im.onerror = r; setTimeout(r, 1000); })))
+    .then(() => setTimeout(() => { window.print(); setTimeout(restore, 1500); }, 150));
 }
 
 function ensureHtml2Canvas() {
@@ -436,7 +447,14 @@ async function renderHTMLToPngBlob(htmlStr) {
   document.body.appendChild(stage);
 
   const root = stage.querySelector('.inv-root') || stage.firstElementChild;
-  if (root) root.style.border = 'none';
+  if (root) {
+    root.style.width = '794px';
+    root.style.maxWidth = 'none';
+    root.style.padding = '28px 30px';
+    root.style.border = 'none';
+    root.style.boxShadow = 'none';
+    root.style.margin = '0';
+  }
   const imgs = Array.from(stage.querySelectorAll('img'));
   await Promise.all(imgs.map(im => im.complete ? Promise.resolve() : new Promise(r => { im.onload = r; im.onerror = r; setTimeout(r, 2500); })));
 
