@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <meta name="theme-color" content="#0f172a">
   <title>Workshop Pro</title>
   <link rel="manifest" href="./manifest.json?v=2">
@@ -12,24 +12,24 @@
 </head>
 <body>
 
-  <!-- LOCK SCREEN -->
-  <div id="lockScreen" class="lock-wrap">
- <img src="./logo.png" alt="Logo" style="display:block;width:72px;height:72px;border-radius:50%;object-fit:cover;margin:0 auto 10px;box-shadow:0 4px 12px rgba(0,0,0,.3);">
-      <h2 style="margin:0 0 4px;font-size:20px;">Workshop Pro</h2>
-      <div class="mut">Enter your PIN to continue</div>
-      <input type="password" inputmode="numeric" id="pinInp" class="pin-in" maxlength="6" placeholder="••••" onkeydown="if(event.key==='Enter') doUnlock()">
-      <div id="apiUrlBox" style="text-align:left;margin-bottom:10px;">
-        <label class="lbl">Google Sheet API URL (/exec)</label>
-        <input type="url" id="apiUrlInp" placeholder="https://script.google.com/macros/s/.../exec">
-      </div>
-      <button class="btn btn-pri" style="width:100%;padding:11px;font-size:14px;" id="unlockBtn" onclick="doUnlock()">Unlock</button>
-      <div id="pinErr" class="pin-err"></div>
-      <div style="margin-top:8px;">
-        <button class="btn btn-out btn-sm" id="toggleUrlBtn" onclick="toggleApiUrlBox()">Edit API URL</button>
-      </div>
-    </div>
-  </div>
+<div id="lockScreen" class="lock-wrap">
+  <div class="lock-card">
+    <img src="./logo.png" alt="Logo" style="display:block;width:72px;height:72px;border-radius:50%;object-fit:cover;margin:0 auto 10px;box-shadow:0 4px 12px rgba(0,0,0,.3);">
+    <h2 style="margin:0 0 4px;">Workshop Pro</h2>
+    <div class="mut" style="margin-bottom:8px;">Enter PIN to unlock</div>
 
+    <div id="apiUrlBox" class="hidden" style="text-align:left;margin-bottom:8px;">
+      <label class="lbl">Google Sheet Web App URL (/exec)</label>
+      <input id="apiUrlInp" placeholder="https://script.google.com/macros/s/.../exec">
+    </div>
+
+    <input id="pinInp" class="pin-in" type="password" inputmode="numeric" maxlength="10" placeholder="••••" onkeydown="if(event.key==='Enter')doUnlock()">
+    <button id="unlockBtn" class="btn btn-pri" style="width:100%;padding:11px;font-size:15px;" onclick="doUnlock()">Unlock</button>
+    <div id="pinErr" class="pin-err"></div>
+    <div style="margin-top:10px;"><a href="javascript:void(0)" class="mut" style="text-decoration:underline;" onclick="toggleApiUrlBox()">Change Sheet URL</a></div>
+  </div>
+</div>
+  
   <!-- APP SHELL -->
   <div id="appShell" class="shell hidden">
     <!-- PC LEFT SIDEBAR -->
