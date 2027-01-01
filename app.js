@@ -3509,6 +3509,710 @@ renderReports = function() {
   }
 };
 
+// =========================================================================
+// WORKSHOP PRO v19 — CLEAN FULL-SCREEN WORKSPACE (SALE / BILL / EST / JOB)
+// =========================================================================
+let _v19Built = false;
+
+function injectV19Styles() {
+  if (document.getElementById('wp19Styles')) return;
+  const st = document.createElement('style');
+  st.id = 'wp19Styles';
+  st.textContent = `
+    /* FULL-SCREEN CLEAN DESKTOP CANVAS FOR BILLING & JOB CARD */
+    #billModal.modal-bg, #jobModal.modal-bg {
+      padding: 0 !important;
+      background: #f3f5f8 !important;
+      backdrop-filter: none !important;
+      align-items: stretch !important;
+    }
+    #billModal .modal, #jobModal .modal {
+      max-width: 100% !important;
+      width: 100% !important;
+      min-height: 100vh !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      border-radius: 0 !important;
+      border: none !important;
+      box-shadow: none !important;
+      background: #f3f5f8 !important;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* JOB CARD FULL-SCREEN CLEAN LAYOUT */
+    #jobModal .modal-hdr {
+      background: #ffffff !important;
+      border-bottom: 1px solid #dde3ec !important;
+      padding: 12px 24px !important;
+      margin: 0 !important;
+      position: sticky;
+      top: 0;
+      z-index: 25;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, .04);
+    }
+    #jobModal .modal > *:not(.modal-hdr) {
+      width: 100%;
+      max-width: 1220px;
+      margin-left: auto !important;
+      margin-right: auto !important;
+    }
+    #jobModal .modal > div:not(.modal-hdr), #jobModal .modal > .sec-box, #jobModal .modal > .row {
+      padding-left: 16px;
+      padding-right: 16px;
+    }
+    #jobModal .sec-box {
+      background: #ffffff !important;
+      border: 1px solid #e2e8f0 !important;
+      border-radius: 10px !important;
+      padding: 16px 18px !important;
+      margin-top: 14px !important;
+      margin-bottom: 0 !important;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+    }
+    #jobModal .modal > .row:last-child {
+      background: #ffffff;
+      border-top: 1px solid #dde3ec;
+      padding: 12px 24px !important;
+      margin-top: 18px !important;
+      max-width: 100% !important;
+      position: sticky;
+      bottom: 0;
+      z-index: 20;
+      justify-content: flex-end;
+      box-shadow: 0 -2px 8px rgba(15, 23, 42, .04);
+    }
+
+    /* V19 BILL / SALE / ESTIMATE WORKSPACE */
+    .v19-topbar {
+      background: #ffffff;
+      border-bottom: 1px solid #dde3ec;
+      padding: 10px 22px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, .04);
+    }
+    .v19-title { font-size: 16.5px; font-weight: 800; color: #111827; margin: 0; letter-spacing: -.01em; }
+    .v19-payseg {
+      display: inline-flex;
+      align-items: center;
+      background: #eef2f7;
+      border-radius: 999px;
+      padding: 3px;
+      gap: 2px;
+      border: 1px solid #dce3ee;
+    }
+    .v19-payseg button {
+      border: none;
+      background: transparent;
+      color: #475569;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all .14s;
+    }
+    .v19-payseg button.active {
+      background: #0074e4;
+      color: #ffffff;
+      box-shadow: 0 1px 3px rgba(0, 116, 228, .28);
+    }
+    .v19-payseg button.active.is-credit { background: #475569; }
+    .v19-payseg button.active.is-cash { background: #16a34a; }
+
+    .v19-body {
+      flex: 1;
+      width: 100%;
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 16px 22px 24px;
+    }
+
+    /* 3-COLUMN TOP HEADER FORM */
+    .v19-head-grid {
+      display: grid;
+      grid-template-columns: 1.2fr 1.2fr 0.95fr;
+      gap: 18px;
+      margin-bottom: 14px;
+      align-items: start;
+    }
+    .v19-hcol {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 13px 15px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, .03);
+    }
+    .v19-meta-row {
+      display: grid;
+      grid-template-columns: 105px 1fr;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 7px;
+    }
+    .v19-meta-row:last-child { margin-bottom: 0; }
+    .v19-meta-lbl { font-size: 12px; font-weight: 600; color: #64748b; text-align: right; }
+    .v19-meta-in {
+      border: none !important;
+      border-bottom: 1px solid #cbd5e1 !important;
+      border-radius: 0 !important;
+      padding: 5px 4px !important;
+      background: transparent !important;
+      font-size: 13px !important;
+      font-weight: 600;
+      box-shadow: none !important;
+    }
+    .v19-meta-in:focus { border-bottom-color: #0074e4 !important; }
+
+    /* SPREADSHEET TABLE SHEET */
+    .v19-sheet {
+      background: #ffffff;
+      border: 1px solid #dce3ee;
+      border-radius: 10px;
+      margin-bottom: 14px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+      overflow: visible;
+    }
+    .v19-sheet-top {
+      padding: 10px 14px;
+      background: #f8fafc;
+      border-bottom: 1px solid #e2e8f0;
+      border-radius: 10px 10px 0 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .v19-sheet-title {
+      font-size: 12.5px;
+      font-weight: 800;
+      color: #1e293b;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+    }
+    .v19-quickbar {
+      display: flex;
+      gap: 7px;
+      align-items: center;
+      flex: 1;
+      max-width: 720px;
+      flex-wrap: wrap;
+    }
+    .v19-tbl-wrap { width: 100%; overflow-x: auto; }
+    .v19-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 680px;
+      font-size: 13px;
+    }
+    .v19-tbl th {
+      background: #f8fafc;
+      color: #475569;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+      padding: 8px 7px;
+      border-bottom: 1px solid #dce3ee;
+      border-right: 1px solid #edf1f7;
+    }
+    .v19-tbl th:last-child, .v19-tbl td:last-child { border-right: none; }
+    .v19-tbl td {
+      padding: 3px 5px;
+      border-bottom: 1px solid #edf1f7;
+      border-right: 1px solid #edf1f7;
+      vertical-align: middle;
+      background: #ffffff;
+    }
+    .v19-tbl tr.drag-over td { background: #eff6ff !important; }
+    .v19-tbl tr:hover td { background: #fafcff; }
+    .v19-cell-in {
+      width: 100%;
+      border: 1px solid transparent !important;
+      background: transparent !important;
+      border-radius: 5px !important;
+      padding: 6px 7px !important;
+      font-size: 13px !important;
+      color: #111827;
+      box-shadow: none !important;
+    }
+    .v19-cell-in:hover { background: #f8fafc !important; border-color: #e2e8f0 !important; }
+    .v19-cell-in:focus { background: #ffffff !important; border-color: #0074e4 !important; box-shadow: 0 0 0 2px rgba(0, 116, 228, .12) !important; }
+    .v19-cell-num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+    .v19-amt { font-weight: 800; color: #111827; text-align: right; padding: 0 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .v19-tfoot td {
+      background: #f8fafc !important;
+      border-top: 1.5px solid #dce3ee;
+      border-bottom: none;
+      padding: 8px 8px;
+      font-weight: 700;
+    }
+    .v19-addrow-btn {
+      background: #ffffff;
+      color: #0074e4;
+      border: 1.5px solid #93c5fd;
+      border-radius: 6px;
+      padding: 5px 12px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      letter-spacing: .02em;
+    }
+    .v19-addrow-btn:hover { background: #eff6ff; border-color: #0074e4; }
+    .v19-icobtn {
+      border: 1px solid #e2e8f0;
+      background: #ffffff;
+      color: #475569;
+      border-radius: 5px;
+      padding: 3px 6px;
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+      line-height: 1.1;
+    }
+    .v19-icobtn:hover:not(:disabled) { border-color: #0074e4; color: #0074e4; background: #eff6ff; }
+    .v19-icobtn.del:hover { border-color: #dc2626; color: #dc2626; background: #fef2f2; }
+    .v19-icobtn:disabled { opacity: .28; cursor: not-allowed; }
+
+    /* BOTTOM 2-COLUMN SUMMARY */
+    .v19-bot-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 18px;
+      align-items: start;
+    }
+    .v19-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 14px 16px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, .03);
+    }
+    .v19-sum-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 6px 0;
+      font-size: 13px;
+      color: #334155;
+    }
+    .v19-grand-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-top: 8px;
+      padding: 10px 12px;
+      background: #f8fafc;
+      border: 1.5px solid #cbd5e1;
+      border-radius: 8px;
+    }
+    .v19-grand-val { font-size: 20px; font-weight: 800; color: #111827; font-variant-numeric: tabular-nums; }
+
+    /* STICKY WHITE BOTTOM ACTION BAR */
+    .v19-footer {
+      background: #ffffff;
+      border-top: 1px solid #dde3ec;
+      padding: 11px 22px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      position: sticky;
+      bottom: 0;
+      z-index: 30;
+      box-shadow: 0 -2px 10px rgba(15, 23, 42, .05);
+    }
+
+    @media (max-width: 900px) {
+      .v19-head-grid, .v19-bot-grid { grid-template-columns: 1fr; gap: 10px; }
+      .v19-body { padding: 10px 10px 18px; }
+      .v19-topbar, .v19-footer { padding: 10px 12px; }
+      .v19-meta-row { grid-template-columns: 92px 1fr; }
+    }
+  `;
+  document.head.appendChild(st);
+}
+
+function buildV19BillWorkspace() {
+  if (_v19Built) return;
+  const modalBox = document.querySelector('#billModal .modal');
+  if (!modalBox) return;
+  _v19Built = true;
+
+  modalBox.innerHTML = `
+    <input type="hidden" id="bId">
+    <input type="hidden" id="bDocType">
+
+    <div class="v19-topbar">
+      <div class="row" style="gap:14px;">
+        <h3 id="bmTitle" class="v19-title">Sale</h3>
+        <div id="v19PayModeWrap" class="v19-payseg" title="Quick Payment Mode">
+          <button type="button" id="v19PmCredit" onclick="setV19PayMode('CREDIT')">Credit</button>
+          <button type="button" id="v19PmCash" onclick="setV19PayMode('CASH')">Cash</button>
+          <button type="button" id="v19PmUpi" onclick="setV19PayMode('UPI')">UPI</button>
+        </div>
+      </div>
+      <div class="row" style="gap:8px;">
+        <button type="button" class="btn btn-out btn-sm" onclick="closeModal('billModal')">✕ Close</button>
+      </div>
+    </div>
+
+    <div class="v19-body">
+      <div id="bCompRef" class="hidden" style="background:#fffbeb;border:1px solid #fde68a;color:#78350f;border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:12.5px;"></div>
+
+      <div class="v19-head-grid">
+        <div class="v19-hcol">
+          <div class="ac-wrap" style="margin-bottom:9px;">
+            <label class="lbl">Customer *</label>
+            <input id="bCName" placeholder="Search or enter customer name..." oninput="searchBillCust()" autocomplete="off">
+            <div id="acBillCust" class="ac-list hidden"></div>
+          </div>
+          <div>
+            <label class="lbl">Phone Number</label>
+            <input id="bCPhone" type="tel" placeholder="10-digit mobile number">
+          </div>
+        </div>
+
+        <div class="v19-hcol">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div>
+              <label class="lbl">Car No</label>
+              <input id="bCarNo" placeholder="GJ05XX1234" onchange="fillBillCar()" style="text-transform:uppercase;">
+            </div>
+            <div>
+              <label class="lbl">Make &amp; Model</label>
+              <input id="bModel" placeholder="Swift / Creta / i20" onchange="autoDetectBillSeg()">
+            </div>
+            <div>
+              <label class="lbl">Kilometers</label>
+              <input id="bKm" type="number" placeholder="Current KM">
+            </div>
+            <div>
+              <label class="lbl">Next Service Date</label>
+              <input id="bNextDate" type="date">
+            </div>
+          </div>
+        </div>
+
+        <div class="v19-hcol">
+          <div class="v19-meta-row">
+            <span class="v19-meta-lbl">Invoice No</span>
+            <input id="bJobNo" class="v19-meta-in" placeholder="Auto">
+          </div>
+          <div class="v19-meta-row">
+            <span class="v19-meta-lbl">Invoice Date</span>
+            <input id="bDate" type="date" class="v19-meta-in">
+          </div>
+          <div class="v19-meta-row">
+            <span class="v19-meta-lbl">Car Segment</span>
+            <select id="bSeg" class="v19-meta-in">
+              <option value="A">Seg A (Hatchback)</option>
+              <option value="B">Seg B (Compact)</option>
+              <option value="C">Seg C (Sedan / SUV)</option>
+              <option value="D">Seg D (MPV / Big SUV)</option>
+              <option value="LUX">Luxury / EV</option>
+            </select>
+          </div>
+          <div class="v19-meta-row">
+            <span class="v19-meta-lbl">Status</span>
+            <select id="bStatus" class="v19-meta-in">
+              <option value="WIP">Work In Progress</option>
+              <option value="PENDING">Pending</option>
+              <option value="READY">Ready for Delivery</option>
+              <option value="DELIVERED">Delivered / Billed</option>
+              <option value="ESTIMATE">Estimate</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="v19-sheet">
+        <div class="v19-sheet-top">
+          <span class="v19-sheet-title">Parts &amp; Oils</span>
+          <div class="v19-quickbar">
+            <div class="ac-wrap" style="flex:1;min-width:190px;">
+              <input id="partSearchIn" placeholder="Quick search part / oil (e.g. oil fil swi)..." oninput="showPartAC()" onkeydown="if(event.key==='Enter'){event.preventDefault();addManualPart();}" autocomplete="off" style="padding:6.5px 10px;font-size:13px;">
+              <div id="partAC" class="ac-list hidden"></div>
+            </div>
+            <input id="partQtyIn" type="number" step="0.5" value="1" placeholder="Qty" style="width:68px;padding:6.5px 8px;font-size:13px;">
+            <input id="partRateIn" type="number" placeholder="Rate ₹" onkeydown="if(event.key==='Enter'){event.preventDefault();addManualPart();}" style="width:92px;padding:6.5px 8px;font-size:13px;">
+            <button type="button" class="btn btn-pri btn-sm" onclick="addManualPart()">+ Add</button>
+          </div>
+        </div>
+        <div id="bPartsList"></div>
+      </div>
+
+      <div id="bLabourSec" class="v19-sheet">
+        <div class="v19-sheet-top">
+          <span class="v19-sheet-title">Labour &amp; Services</span>
+          <div class="v19-quickbar">
+            <div class="ac-wrap" style="flex:1;min-width:190px;">
+              <input id="labSearchIn" placeholder="Quick search service (e.g. gen ser, disc i20)..." oninput="showLabAC()" onkeydown="if(event.key==='Enter'){event.preventDefault();addManualLabour();}" autocomplete="off" style="padding:6.5px 10px;font-size:13px;">
+              <div id="labAC" class="ac-list hidden"></div>
+            </div>
+            <input id="labRateIn" type="number" placeholder="Charge ₹" onkeydown="if(event.key==='Enter'){event.preventDefault();addManualLabour();}" style="width:105px;padding:6.5px 8px;font-size:13px;">
+            <button type="button" class="btn btn-pri btn-sm" onclick="addManualLabour()">+ Add</button>
+          </div>
+        </div>
+        <div id="bLabList"></div>
+      </div>
+
+      <div class="v19-bot-grid">
+        <div class="v19-card">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+            <b style="font-size:13.5px;color:#111827;">Payment Received Now</b>
+            <div class="row" style="gap:5px;">
+              <button type="button" class="btn btn-ok btn-sm" onclick="setV19PayMode('CASH')">Full Cash</button>
+              <button type="button" class="btn btn-pri btn-sm" onclick="setV19PayMode('UPI')">Full UPI</button>
+              <button type="button" class="btn btn-out btn-sm" onclick="setV19PayMode('CREDIT')">Clear (₹0)</button>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;">
+            <div>
+              <label class="lbl">Cash Received (₹)</label>
+              <input id="bPayCash" type="number" placeholder="0" oninput="recalcBill()">
+            </div>
+            <div>
+              <label class="lbl">UPI / Bank Received (₹)</label>
+              <input id="bPayUpi" type="number" placeholder="0" oninput="recalcBill()">
+            </div>
+          </div>
+          <div>
+            <label class="lbl">Next Service Due KM (Optional)</label>
+            <input id="bNextKm" type="number" placeholder="e.g. 60000">
+          </div>
+        </div>
+
+        <div class="v19-card">
+          <div class="v19-sum-row">
+            <span>Parts &amp; Oils Subtotal</span>
+            <b id="totParts">₹0</b>
+          </div>
+          <div class="v19-sum-row">
+            <span>Labour Subtotal</span>
+            <b id="totLab">₹0</b>
+          </div>
+          <div class="v19-sum-row">
+            <span>Overall Discount</span>
+            <div class="row" style="gap:5px;flex-wrap:nowrap;">
+              <input id="bComDiscVal" type="number" value="0" oninput="recalcBill()" style="width:92px;padding:5px 8px;text-align:right;font-weight:700;">
+              <select id="bComDiscType" onchange="recalcBill()" style="width:58px;padding:5px 4px;font-weight:700;">
+                <option value="RS">₹</option>
+                <option value="PCT">%</option>
+              </select>
+            </div>
+          </div>
+          <div class="v19-grand-row">
+            <span style="font-size:15px;font-weight:800;color:#111827;">Total</span>
+            <span id="totGrand" class="v19-grand-val">₹0</span>
+          </div>
+          <div class="v19-sum-row" style="margin-top:6px;">
+            <span class="mut">Earlier Paid</span>
+            <b id="totEarlier" style="color:var(--ok);">₹0</b>
+          </div>
+          <div class="v19-sum-row" style="border-top:1px dashed #e2e8f0;padding-top:7px;">
+            <b style="color:#111827;">Balance Due</b>
+            <b id="totBal" style="font-size:15.5px;color:var(--err);">₹0</b>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="v19-footer">
+      <div class="row">
+        <button type="button" id="btnEstToJob" class="btn btn-warn hidden" onclick="convertEstToJob()">Convert to Job Card</button>
+      </div>
+      <div class="row" style="gap:9px;">
+        <button type="button" class="btn btn-out" onclick="saveBill('ESTIMATE')">Save Estimate</button>
+        <button type="button" class="btn btn-out" style="border-color:#93c5fd;color:#0074e4;font-weight:700;" onclick="saveBill('PREVIEW')">Save &amp; Print</button>
+        <button type="button" class="btn btn-pri" style="padding:9px 26px;font-size:13.5px;" onclick="saveBill(null)">Save</button>
+      </div>
+    </div>
+  `;
+}
+
+function addBlankPartRowV19() {
+  billParts.push({ partId: '', name: '', qty: 1, unit: 'Pcs', rate: 0, discVal: 0, discType: 'RS' });
+  renderBillLines();
+  const idx = billParts.length - 1;
+  setTimeout(() => {
+    const el = document.getElementById('v19PName_' + idx);
+    if (el) el.focus();
+  }, 20);
+}
+
+function addBlankLabRowV19() {
+  billLabour.push({ labId: '', name: '', rate: 0, discVal: 0, discType: 'RS' });
+  renderBillLines();
+  const idx = billLabour.length - 1;
+  setTimeout(() => {
+    const el = document.getElementById('v19LName_' + idx);
+    if (el) el.focus();
+  }, 20);
+}
+
+function setV19PayMode(mode) {
+  const t = recalcBill();
+  const rem = Math.max(0, Math.round((t.grand - billEarlierPaid) * 100) / 100);
+  if (mode === 'CASH') {
+    document.getElementById('bPayCash').value = rem || '';
+    document.getElementById('bPayUpi').value = '';
+  } else if (mode === 'UPI') {
+    document.getElementById('bPayCash').value = '';
+    document.getElementById('bPayUpi').value = rem || '';
+  } else {
+    document.getElementById('bPayCash').value = '';
+    document.getElementById('bPayUpi').value = '';
+  }
+  recalcBill();
+}
+
+function syncV19PayModePills() {
+  const wrap = document.getElementById('v19PayModeWrap');
+  if (!wrap) return;
+  const dt = (document.getElementById('bDocType') && document.getElementById('bDocType').value) || 'SALE';
+  wrap.classList.toggle('hidden', dt === 'EST');
+  const cash = Number(document.getElementById('bPayCash').value) || 0;
+  const upi = Number(document.getElementById('bPayUpi').value) || 0;
+  const bCr = document.getElementById('v19PmCredit');
+  const bCa = document.getElementById('v19PmCash');
+  const bUp = document.getElementById('v19PmUpi');
+  if (bCr) bCr.className = (cash <= 0 && upi <= 0) ? 'active is-credit' : '';
+  if (bCa) bCa.className = (cash > 0 && upi <= 0) ? 'active is-cash' : '';
+  if (bUp) bUp.className = (upi > 0) ? 'active' : '';
+}
+
+const _v19OrigRecalc = recalcBill;
+recalcBill = function() {
+  const res = _v19OrigRecalc();
+  const qTot = billParts.reduce((s, p) => s + (Number(p.qty) || 0), 0);
+  const elQ = document.getElementById('v19PartsQtyTot');
+  const elP = document.getElementById('v19PartsAmtTot');
+  const elL = document.getElementById('v19LabAmtTot');
+  if (elQ) elQ.textContent = Number.isInteger(qTot) ? String(qTot) : qTot.toFixed(1);
+  if (elP) elP.textContent = fmt(res.pSub);
+  if (elL) elL.textContent = fmt(res.lSub);
+  syncV19PayModePills();
+  return res;
+};
+
+renderBillLines = function() {
+  const units = ['Pcs', 'Ltr', 'Set', 'Pair', 'Job', 'Kg', 'Mtr'];
+  const pRows = billParts.length ? billParts.map((p, i) => {
+    const net = calcLineNet(p.qty, p.rate, p.discVal, p.discType);
+    const uCur = p.unit || 'Pcs';
+    const uOpts = (units.includes(uCur) ? units : [uCur, ...units]).map(u => `<option value="${esc(u)}" ${u === uCur ? 'selected' : ''}>${esc(u)}</option>`).join('');
+    return `<tr draggable="true" ondragstart="onLineDragStart('part',${i},event)" ondragover="onLineDragOver('part',${i},event)" ondragleave="onLineDragLeave(event)" ondrop="onLineDrop('part',${i},event)">
+      <td style="text-align:center;color:#64748b;font-weight:700;width:34px;cursor:grab;" title="Drag to reorder">${i + 1}</td>
+      <td><input id="v19PName_${i}" class="v19-cell-in" style="font-weight:600;" placeholder="Enter part / oil name..." value="${esc(p.name)}" oninput="billParts[${i}].name=this.value"></td>
+      <td style="width:76px;"><input class="v19-cell-in v19-cell-num" type="number" step="0.5" value="${p.qty}" oninput="billParts[${i}].qty=Number(this.value)||0;recalcBill()"></td>
+      <td style="width:74px;"><select class="v19-cell-in" style="padding:5px 3px !important;" onchange="billParts[${i}].unit=this.value">${uOpts}</select></td>
+      <td style="width:105px;"><input class="v19-cell-in v19-cell-num" type="number" value="${p.rate}" oninput="billParts[${i}].rate=Number(this.value)||0;recalcBill()"></td>
+      <td style="width:128px;">
+        <div class="row" style="gap:3px;flex-wrap:nowrap;">
+          <input class="v19-cell-in v19-cell-num" type="number" value="${p.discVal || 0}" oninput="billParts[${i}].discVal=Number(this.value)||0;recalcBill()" style="min-width:0;flex:1;">
+          <select class="v19-cell-in" onchange="billParts[${i}].discType=this.value;recalcBill()" style="width:48px;padding:5px 2px !important;"><option value="RS" ${p.discType === 'RS' ? 'selected' : ''}>₹</option><option value="PCT" ${p.discType === 'PCT' ? 'selected' : ''}>%</option></select>
+        </div>
+      </td>
+      <td style="width:110px;"><div class="v19-amt" id="pNet_${i}">${fmt(net)}</div></td>
+      <td style="width:92px;white-space:nowrap;text-align:center;">
+        <button type="button" class="v19-icobtn" title="Up" ${i === 0 ? 'disabled' : ''} onclick="movePart(${i},-1)">▲</button>
+        <button type="button" class="v19-icobtn" title="Down" ${i === billParts.length - 1 ? 'disabled' : ''} onclick="movePart(${i},1)">▼</button>
+        <button type="button" class="v19-icobtn del" title="Remove" onclick="billParts.splice(${i},1);renderBillLines()">✕</button>
+      </td>
+    </tr>`;
+  }).join('') : `<tr><td colspan="8" style="padding:16px;text-align:center;color:#94a3b8;">Search above or click <b>+ ADD ROW</b> below to add parts &amp; oils.</td></tr>`;
+
+  document.getElementById('bPartsList').innerHTML = `<div class="v19-tbl-wrap"><table class="v19-tbl">
+    <thead><tr>
+      <th style="text-align:center;width:34px;">#</th>
+      <th>Item</th>
+      <th style="text-align:right;width:76px;">Qty</th>
+      <th style="width:74px;">Unit</th>
+      <th style="text-align:right;width:105px;">Price / Unit</th>
+      <th style="text-align:center;width:128px;">Discount</th>
+      <th style="text-align:right;width:110px;">Amount</th>
+      <th style="text-align:center;width:92px;">Order</th>
+    </tr></thead>
+    <tbody>${pRows}</tbody>
+    <tfoot><tr class="v19-tfoot">
+      <td colspan="2"><button type="button" class="v19-addrow-btn" onclick="addBlankPartRowV19()">+ ADD ROW</button></td>
+      <td id="v19PartsQtyTot" style="text-align:right;color:#111827;">0</td>
+      <td colspan="3" style="text-align:right;color:#64748b;font-size:11.5px;">PARTS TOTAL</td>
+      <td id="v19PartsAmtTot" class="v19-amt">₹0</td>
+      <td></td>
+    </tr></tfoot>
+  </table></div>`;
+
+  const lRows = billLabour.length ? billLabour.map((l, i) => {
+    const net = calcLineNet(1, l.rate, l.discVal, l.discType);
+    return `<tr draggable="true" ondragstart="onLineDragStart('lab',${i},event)" ondragover="onLineDragOver('lab',${i},event)" ondragleave="onLineDragLeave(event)" ondrop="onLineDrop('lab',${i},event)">
+      <td style="text-align:center;color:#64748b;font-weight:700;width:34px;cursor:grab;" title="Drag to reorder">${i + 1}</td>
+      <td><input id="v19LName_${i}" class="v19-cell-in" style="font-weight:600;" placeholder="Enter service / labour description..." value="${esc(l.name)}" oninput="billLabour[${i}].name=this.value"></td>
+      <td style="width:120px;"><input class="v19-cell-in v19-cell-num" type="number" value="${l.rate}" oninput="billLabour[${i}].rate=Number(this.value)||0;recalcBill()"></td>
+      <td style="width:136px;">
+        <div class="row" style="gap:3px;flex-wrap:nowrap;">
+          <input class="v19-cell-in v19-cell-num" type="number" value="${l.discVal || 0}" oninput="billLabour[${i}].discVal=Number(this.value)||0;recalcBill()" style="min-width:0;flex:1;">
+          <select class="v19-cell-in" onchange="billLabour[${i}].discType=this.value;recalcBill()" style="width:48px;padding:5px 2px !important;"><option value="RS" ${l.discType === 'RS' ? 'selected' : ''}>₹</option><option value="PCT" ${l.discType === 'PCT' ? 'selected' : ''}>%</option></select>
+        </div>
+      </td>
+      <td style="width:110px;"><div class="v19-amt" id="lNet_${i}">${fmt(net)}</div></td>
+      <td style="width:92px;white-space:nowrap;text-align:center;">
+        <button type="button" class="v19-icobtn" title="Up" ${i === 0 ? 'disabled' : ''} onclick="moveLab(${i},-1)">▲</button>
+        <button type="button" class="v19-icobtn" title="Down" ${i === billLabour.length - 1 ? 'disabled' : ''} onclick="moveLab(${i},1)">▼</button>
+        <button type="button" class="v19-icobtn del" title="Remove" onclick="billLabour.splice(${i},1);renderBillLines()">✕</button>
+      </td>
+    </tr>`;
+  }).join('') : `<tr><td colspan="6" style="padding:14px;text-align:center;color:#94a3b8;">Search above or click <b>+ ADD ROW</b> below to add labour services.</td></tr>`;
+
+  document.getElementById('bLabList').innerHTML = `<div class="v19-tbl-wrap"><table class="v19-tbl">
+    <thead><tr>
+      <th style="text-align:center;width:34px;">#</th>
+      <th>Service / Labour</th>
+      <th style="text-align:right;width:120px;">Charge (₹)</th>
+      <th style="text-align:center;width:136px;">Discount</th>
+      <th style="text-align:right;width:110px;">Amount</th>
+      <th style="text-align:center;width:92px;">Order</th>
+    </tr></thead>
+    <tbody>${lRows}</tbody>
+    <tfoot><tr class="v19-tfoot">
+      <td colspan="2"><button type="button" class="v19-addrow-btn" onclick="addBlankLabRowV19()">+ ADD ROW</button></td>
+      <td colspan="2" style="text-align:right;color:#64748b;font-size:11.5px;">LABOUR TOTAL</td>
+      <td id="v19LabAmtTot" class="v19-amt">₹0</td>
+      <td></td>
+    </tr></tfoot>
+  </table></div>`;
+
+  recalcBill();
+};
+
+const _v19OrigSaveBill = saveBill;
+saveBill = function(action) {
+  billParts = billParts.filter(p => (p.name && p.name.trim()) || (Number(p.rate) || 0) > 0);
+  billLabour = billLabour.filter(l => (l.name && l.name.trim()) || (Number(l.rate) || 0) > 0);
+  return _v19OrigSaveBill(action);
+};
+
+function initV19Workspace() {
+  injectV19Styles();
+  buildV19BillWorkspace();
+  initContactPickerUI();
+  const lockH2 = document.querySelector('#lockScreen h2');
+  if (lockH2) {
+    lockH2.innerHTML = 'Workshop Pro <span style="font-size:11px;font-weight:700;color:#64748b;vertical-align:middle;">v19</span>';
+  }
+}
+
 // ==================== BOOT ====================
 document.addEventListener('click', e => {
   if (!e.target.closest('.ac-wrap')) document.querySelectorAll('.ac-list').forEach(x => x.classList.add('hidden'));
@@ -3517,6 +4221,7 @@ document.addEventListener('click', e => {
 (function boot() {
   initContactPickerUI();
   ensureV18UI();
+  initV19Workspace();
   const savedUrl = getApiUrl();
   if (savedUrl) {
     document.getElementById('apiUrlInp').value = savedUrl;
