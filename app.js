@@ -4737,6 +4737,455 @@ function initV19Workspace() {
   }
 }
 
+// =========================================================================
+// WORKSHOP PRO v22 — BACK/CLOSE GUARD, BULK PARTY & BILLS IMPORT, PWA ICON
+// =========================================================================
+let _v22GuardArmed = false;
+let _v22AllowExit = false;
+
+function v22EnsureConfirmModal() {
+  if (document.getElementById('v22ConfirmModal')) return;
+  const div = document.createElement('div');
+  div.id = 'v22ConfirmModal';
+  div.className = 'modal-bg hidden';
+  div.style.zIndex = '250';
+  div.innerHTML = `<div class="modal modal-sm" style="margin-top:16vh;">
+    <div class="modal-hdr">
+      <h3 id="v22CmTitle">Confirm</h3>
+      <button type="button" class="btn btn-out btn-sm" onclick="closeModal('v22ConfirmModal')">✕</button>
+    </div>
+    <div id="v22CmMsg" style="font-size:13.5px;color:var(--sub);margin-bottom:16px;line-height:1.5;"></div>
+    <div class="row" style="justify-content:flex-end;gap:8px;">
+      <button type="button" id="v22CmCancel" class="btn btn-out" onclick="closeModal('v22ConfirmModal')">Stay (Cancel)</button>
+      <button type="button" id="v22CmOk" class="btn btn-err">OK</button>
+    </div>
+  </div>`;
+  document.body.appendChild(div);
+}
+
+function v22ShowConfirm(title, msg, okText, okCls, onOk) {
+  v22EnsureConfirmModal();
+  document.getElementById('v22CmTitle').textContent = title;
+  document.getElementById('v22CmMsg').textContent = msg;
+  const okBtn = document.getElementById('v22CmOk');
+  okBtn.textContent = okText || 'OK';
+  okBtn.className = 'btn ' + (okCls || 'btn-err');
+  okBtn.onclick = () => {
+    closeModal('v22ConfirmModal');
+    if (typeof onOk === 'function') onOk();
+  };
+  openModal('v22ConfirmModal');
+}
+
+function v22ArmBackGuard() {
+  if (!PIN || _v22GuardArmed) return;
+  try {
+    history.pushState({ wpGuard: 1 }, '', location.href);
+    _v22GuardArmed = true;
+  } catch (e) {}
+}
+
+window.addEventListener('popstate', () => {
+  if (!PIN || _v22AllowExit) return;
+  try { history.pushState({ wpGuard: 1 }, '', location.href); } catch (e) {}
+
+  const cm = document.getElementById('v22ConfirmModal');
+  if (cm && !cm.classList.contains('hidden')) {
+    closeModal('v22ConfirmModal');
+    return;
+  }
+
+  const openModals = Array.from(document.querySelectorAll('.modal-bg')).filter(
+    m => m.id !== 'v22ConfirmModal' && !m.classList.contains('hidden')
+  );
+  if (openModals.length) {
+    const top = openModals[openModals.length - 1];
+    const formIds = ['billModal', 'jobModal', 'partyModal', 'payModal', 'supModal', 'vehModal'];
+    if (formIds.includes(top.id)) {
+      v22ShowConfirm(
+        'Form Bandh Karvu Chhe?',
+        'Save karya vagar back jasho to bharelo data jato rehse.',
+        'Close Form',
+        'btn-err',
+        () => {
+          if (typeof v20CloseAc === 'function') v20CloseAc();
+          closeModal(top.id);
+        }
+      );
+    } else {
+      closeModal(top.id);
+    }
+    return;
+  }
+
+  v22ShowConfirm(
+    'Workshop Pro Bandh Karvu Chhe?',
+    'Bhul thi Back dabai gayu hoy to Stay par click karo.',
+    'Exit App',
+    'btn-err',
+    () => {
+      _v22AllowExit = true;
+      history.go(-2);
+    }
+  );
+});
+
+window.addEventListener('beforeunload', e => {
+  if (PIN && !_v22AllowExit) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
+document.addEventListener('pointerdown', () => {
+  if (PIN && !_v22GuardArmed) v22ArmBackGuard();
+}, { passive: true });
+
+// ==================== EXACT SQUARE PWA ICON GENERATOR (192 & 512) ====================
+function v22DownloadSquareIcons() {
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    const makePng = (size, fname) => {
+      const c = document.createElement('canvas');
+      c.width = size;
+      c.height = size;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, size, size);
+      const scale = Math.min(size / img.width, size / img.height);
+      const w = img.width * scale;
+      const h = img.height * scale;
+      ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+      const a = document.createElement('a');
+      a.href = c.toDataURL('image/png');
+      a.download = fname;
+      a.click();
+    };
+    makePng(192, 'icon-192.png');
+    setTimeout(() => makePng(512, 'icon-512.png'), 400);
+    toast('Downloaded icon-192.png & icon-512.png! Upload both to GitHub.');
+  };
+  img.onerror = () => alert('logo.png load na thayu — check karo ke GitHub ma logo.png upload chhe.');
+  img.src = './logo.png?t=' + Date.now();
+}
+
+// ==================== BULK PARTY & OLD BILLS CSV IMPORTER ====================
+function v22ParseDate(raw) {
+  const s = String(raw || '').split(',')[0].trim();
+  if (!s) return todayStr();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (m) {
+    let yr = m[3];
+    if (yr.length === 2) yr = '20' + yr;
+    return yr + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
+  }
+  const d = new Date(s);
+  if (!isNaN(d.getTime())) {
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  return todayStr();
+}
+
+function v22ParseNum(raw) {
+  const s = String(raw || '').replace(/,/g, '').replace(/[^\d.\-]/g, '');
+  return Number(s) || 0;
+}
+
+function v22ExtractCarNo(text) {
+  const m = String(text || '').toUpperCase().match(/\b([A-Z]{2}\s*\d{1,2}\s*[A-Z]{1,3}\s*\d{3,4})\b/);
+  return m ? m[1].replace(/\s+/g, '') : '';
+}
+
+function v22EnsureImportUI() {
+  const impWrap = document.getElementById('m-import');
+  if (!impWrap || document.getElementById('v22PartyImpCard')) return;
+
+  const extra = document.createElement('div');
+  extra.innerHTML = `
+    <div id="v22PartyImpCard" class="card">
+      <div class="card-hdr">
+        <h3>Bulk Import Parties (Vyapar / Excel CSV)</h3>
+        <button type="button" class="btn btn-out btn-sm" onclick="v22SamplePartyCsv()">Sample CSV</button>
+      </div>
+      <div class="mut" style="margin-bottom:8px;">Vyapar → <b>Reports → All parties → xls</b> export kari Excel ma <b>CSV</b> save kari upload karo. Duplicate naam/number skip thase.</div>
+      <input id="csvPartyFile" type="file" accept=".csv" style="margin-bottom:8px;">
+      <div class="row" style="gap:14px;margin-bottom:10px;">
+        <label class="chk-inline"><input type="checkbox" id="impPartyCars" checked> Auto-detect Car No from Party Name (e.g. GJ05...)</label>
+        <label class="chk-inline"><input type="checkbox" id="impPartyBal"> Import Opening Due Balance <span class="mut">(Old Bills import na karta hoy to j tick karo)</span></label>
+      </div>
+      <div class="row">
+        <button type="button" class="btn btn-pri" onclick="importPartiesCSV()">Import Parties CSV</button>
+        <span id="csvPartyStatus" class="mut" style="font-weight:700;"></span>
+      </div>
+    </div>
+
+    <div id="v22BillsImpCard" class="card">
+      <div class="card-hdr"><h3>Bulk Import Old Sale Bills (Vyapar Sale CSV)</h3></div>
+      <div class="mut" style="margin-bottom:8px;">Vyapar → <b>Reports → Sale → xls</b> export kari Excel ma <b>CSV</b> save karo. Juna bills stock ma thi minus nahi thay ane duplicate Bill No skip thase.</div>
+      <div class="grid" style="margin-bottom:8px;">
+        <div>
+          <label class="lbl">Select Sale CSV File</label>
+          <input id="csvBillsFile" type="file" accept=".csv">
+        </div>
+        <div>
+          <label class="lbl">Import Scope (Speed Safe)</label>
+          <select id="impBillScope">
+            <option value="RECENT_DUE">Last 12 Months + All Unpaid/Due Bills (Recommended)</option>
+            <option value="DUE_ONLY">Only Unpaid / Balance Due Bills</option>
+            <option value="ALL">All Rows in CSV (Max ~2,500 recommended)</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <button type="button" class="btn btn-pri" onclick="importOldBillsCSV()">Import Old Bills CSV</button>
+        <span id="csvBillsStatus" class="mut" style="font-weight:700;"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hdr"><h3>Fix Mobile App Icon (Remove Chrome Badge)</h3></div>
+      <div class="mut" style="margin-bottom:9px;">Android ma Chrome nu nanu nisan hatavva exact square <b>icon-192.png</b> ane <b>icon-512.png</b> download kari GitHub par upload karo.</div>
+      <button type="button" class="btn btn-ok btn-sm" onclick="v22DownloadSquareIcons()">Download Exact 192 &amp; 512 PNG Icons</button>
+    </div>
+  `;
+  impWrap.appendChild(extra);
+}
+
+function v22SamplePartyCsv() {
+  downloadCsvV18('Sample_Parties.csv',
+    ['Party Name', 'Phone Number', 'Address', 'Car No', 'Receivable Balance'],
+    [['RAMESHBHAI PATEL SWIFT GJ05AB1234', '9876543210', 'Varachha, Surat', 'GJ05AB1234', '2500']]
+  );
+}
+
+async function importPartiesCSV() {
+  const f = document.getElementById('csvPartyFile').files[0];
+  if (!f) return alert('Pehla Party CSV file select karo.');
+  const st = document.getElementById('csvPartyStatus');
+  st.textContent = 'Reading CSV...';
+
+  const rows = parseCSV(await f.text());
+  if (rows.length < 2) { st.textContent = 'CSV khali chhe.'; return; }
+
+  const h = rows[0].map(x => x.toLowerCase());
+  const iName = findCol(h, ['party name', 'customer name', 'name', 'party', 'customer']);
+  const iPhone = findCol(h, ['phone', 'mobile', 'contact', 'tel', 'number']);
+  const iAddr = findCol(h, ['address', 'billing address', 'city', 'area']);
+  const iCar = findCol(h, ['car no', 'vehicle', 'reg no', 'registration']);
+  const iRec = findCol(h, ['receivable', 'to receive', 'due', 'balance', 'closing']);
+  const wantCars = document.getElementById('impPartyCars').checked;
+  const wantBal = document.getElementById('impPartyBal').checked;
+
+  const ops = [];
+  const existingPhones = new Set(DB.customers.map(c => cleanPhoneNum(c.phone)).filter(Boolean));
+  const existingNames = new Map(DB.customers.map(c => [normPartyKey(c.name), c]));
+  const existingCars = new Set(DB.vehicles.map(v => v.carNo.toUpperCase().replace(/\s+/g, '')));
+  let added = 0, skipped = 0, carsAdded = 0, duesAdded = 0;
+  const baseTs = Date.now();
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const nm = (r[iName >= 0 ? iName : 0] || '').trim();
+    if (!nm || nm.toLowerCase() === 'total') continue;
+    const ph = iPhone >= 0 ? cleanPhoneNum(r[iPhone]) : '';
+    const addr = iAddr >= 0 ? (r[iAddr] || '').trim() : '';
+    const nk = normPartyKey(nm);
+
+    let custId = '';
+    if (existingNames.has(nk)) {
+      custId = existingNames.get(nk).id;
+      skipped++;
+    } else if (ph && existingPhones.has(ph)) {
+      const m = DB.customers.find(c => cleanPhoneNum(c.phone) === ph);
+      custId = m ? m.id : '';
+      skipped++;
+    } else {
+      custId = 'C' + (baseTs + i);
+      const cust = { id: custId, name: nm, phone: ph, address: addr, dob: '' };
+      ops.push({ fn: 'saveCustomer', args: [cust] });
+      existingNames.set(nk, cust);
+      if (ph) existingPhones.add(ph);
+      added++;
+    }
+
+    if (wantCars && custId) {
+      const rawCar = (iCar >= 0 && r[iCar]) ? r[iCar].toUpperCase().replace(/\s+/g, '') : v22ExtractCarNo(nm);
+      if (rawCar && !existingCars.has(rawCar)) {
+        existingCars.add(rawCar);
+        ops.push({
+          fn: 'saveVehicle',
+          args: [{ carNo: rawCar, customerId: custId, make: '', model: '', segment: detectSegment('', nm), fuelType: 'Petrol', colour: '' }]
+        });
+        carsAdded++;
+      }
+    }
+
+    if (wantBal && iRec >= 0 && custId) {
+      const rawBalTxt = String(r[iRec] || '');
+      const isPayable = /pay|cr/i.test(rawBalTxt);
+      const dueAmt = isPayable ? 0 : Math.max(0, v22ParseNum(rawBalTxt));
+      const obJobNo = 'OB-' + custId.slice(-5);
+      const alreadyHasOb = DB.jobs.some(j => j.jobNo === obJobNo);
+      if (dueAmt > 0 && !alreadyHasOb) {
+        ops.push({
+          fn: 'saveJobOrDoc',
+          args: [{
+            id: 'JOB_OB_' + (baseTs + i), jobNo: obJobNo, docType: 'SALE', date: todayStr(),
+            status: 'DELIVERED', customerId: custId, customerName: nm, customerPhone: ph,
+            carNo: '', model: 'Opening Balance', segment: 'B', odometer: 0,
+            parts: [{ partId: '', name: 'Opening Due Balance (Vyapar)', qty: 1, unit: 'Job', rate: dueAmt, discVal: 0, discType: 'RS', net: dueAmt }],
+            labour: [], partsSub: dueAmt, labourSub: 0, commonDiscType: 'RS', commonDiscVal: 0, commonDiscAmt: 0,
+            grandTotal: dueAmt, paidTotal: 0, balance: dueAmt, stockDeducted: 'YES', updatedAt: new Date().toISOString()
+          }]
+        });
+        duesAdded++;
+      }
+    }
+  }
+
+  if (!ops.length) {
+    st.textContent = `Badhi parties (${skipped}) already save chhe.`;
+    return;
+  }
+
+  try {
+    for (let i = 0; i < ops.length; i += 25) {
+      st.textContent = `Uploading ${i + 1} - ${Math.min(i + 25, ops.length)} of ${ops.length}...`;
+      await apiPost({ action: 'batch', pin: PIN, ops: ops.slice(i, i + 25) });
+    }
+    st.textContent = `Done! Added ${added} parties, ${carsAdded} cars${duesAdded ? ', ' + duesAdded + ' opening dues' : ''} (${skipped} skipped).`;
+    DB.settings.lastModified = '0';
+    syncNow(false);
+  } catch (e) {
+    st.textContent = 'Import error: ' + (e.message || e);
+  }
+}
+
+async function importOldBillsCSV() {
+  const f = document.getElementById('csvBillsFile').files[0];
+  if (!f) return alert('Pehla Sale Bills CSV file select karo.');
+  const st = document.getElementById('csvBillsStatus');
+  st.textContent = 'Reading CSV...';
+
+  const rows = parseCSV(await f.text());
+  if (rows.length < 2) { st.textContent = 'CSV khali chhe.'; return; }
+
+  const h = rows[0].map(x => x.toLowerCase());
+  const iDate = findCol(h, ['date', 'invoice date', 'bill date']);
+  const iNo = findCol(h, ['invoice no', 'bill no', 'ref no', 'voucher', 'number']);
+  const iParty = findCol(h, ['party name', 'customer', 'party', 'name']);
+  const iPhone = findCol(h, ['phone', 'mobile', 'contact']);
+  const iCar = findCol(h, ['car no', 'vehicle', 'reg']);
+  const iTot = findCol(h, ['total', 'grand total', 'invoice amount', 'sale amount', 'amount']);
+  const iRec = findCol(h, ['received', 'paid']);
+  const iBal = findCol(h, ['balance', 'due']);
+  const iMode = findCol(h, ['payment type', 'payment mode', 'mode', 'pay']);
+
+  const scope = document.getElementById('impBillScope').value;
+  const cutoff = new Date();
+  cutoff.setFullYear(cutoff.getFullYear() - 1);
+  const cutoffIso = cutoff.getFullYear() + '-' + String(cutoff.getMonth() + 1).padStart(2, '0') + '-' + String(cutoff.getDate()).padStart(2, '0');
+
+  const existingNos = new Set(DB.jobs.map(j => String(j.jobNo || '').trim().toLowerCase()).filter(Boolean));
+  const ops = [];
+  let skippedDup = 0, skippedFilter = 0;
+  const baseTs = Date.now();
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const party = (r[iParty >= 0 ? iParty : 2] || '').trim();
+    if (!party || party.toLowerCase() === 'total') continue;
+
+    const dt = iDate >= 0 ? v22ParseDate(r[iDate]) : todayStr();
+    const rawNo = iNo >= 0 ? String(r[iNo] || '').trim() : '';
+    const billNo = rawNo ? (/^[a-z]/i.test(rawNo) ? rawNo : ('VY-' + rawNo)) : ('VY-' + (baseTs + i));
+
+    if (existingNos.has(billNo.toLowerCase())) { skippedDup++; continue; }
+
+    const total = Math.max(0, v22ParseNum(iTot >= 0 ? r[iTot] : 0));
+    if (total <= 0) continue;
+
+    let paid = iRec >= 0 ? Math.max(0, v22ParseNum(r[iRec])) : -1;
+    let bal = iBal >= 0 ? Math.max(0, v22ParseNum(r[iBal])) : -1;
+    if (paid < 0 && bal >= 0) paid = Math.max(0, total - bal);
+    else if (bal < 0 && paid >= 0) bal = Math.max(0, total - paid);
+    else if (paid < 0 && bal < 0) { paid = total; bal = 0; }
+
+    if (scope === 'DUE_ONLY' && bal <= 0) { skippedFilter++; continue; }
+    if (scope === 'RECENT_DUE' && dt < cutoffIso && bal <= 0) { skippedFilter++; continue; }
+
+    const ph = iPhone >= 0 ? cleanPhoneNum(r[iPhone]) : '';
+    const carNo = (iCar >= 0 && r[iCar]) ? r[iCar].toUpperCase().replace(/\s+/g, '') : v22ExtractCarNo(party);
+    const modeRaw = iMode >= 0 ? String(r[iMode] || '').trim() : 'Cash';
+    const mode = /cash/i.test(modeRaw) ? 'Cash' : (modeRaw ? 'UPI' : 'Cash');
+    const jid = 'JVY' + (baseTs + i);
+    const newPays = paid > 0 ? [{ id: 'PAYVY' + (baseTs + i), mode, amount: paid, date: dt }] : [];
+
+    existingNos.add(billNo.toLowerCase());
+    ops.push({
+      fn: 'saveJobOrDoc',
+      args: [{
+        id: jid, jobNo: billNo, docType: 'SALE', date: dt, status: 'DELIVERED',
+        customerId: '', customerName: party, customerPhone: ph,
+        carNo, model: '', segment: detectSegment('', party), odometer: 0,
+        parts: [{ partId: '', name: 'Imported Bill Summary (' + billNo + ')', qty: 1, unit: 'Job', rate: total, discVal: 0, discType: 'RS', net: total }],
+        labour: [], partsSub: total, labourSub: 0, commonDiscType: 'RS', commonDiscVal: 0, commonDiscAmt: 0,
+        grandTotal: total, paidTotal: paid, balance: bal, stockDeducted: 'YES',
+        newPayments: newPays, updatedAt: new Date().toISOString()
+      }]
+    });
+  }
+
+  if (!ops.length) {
+    st.textContent = `Koi navu bill na malyu (${skippedDup} duplicate, ${skippedFilter} filtered).`;
+    return;
+  }
+  if (ops.length > 2000 && !confirm(ops.length + ' bills import thase — browser storage heavy thai sake chhe. Continue karvu chhe?')) {
+    st.textContent = 'Import cancelled.';
+    return;
+  }
+
+  try {
+    for (let i = 0; i < ops.length; i += 20) {
+      st.textContent = `Importing bills ${i + 1} - ${Math.min(i + 20, ops.length)} of ${ops.length}...`;
+      await apiPost({ action: 'batch', pin: PIN, ops: ops.slice(i, i + 20) });
+    }
+    st.textContent = `Done! Imported ${ops.length} bills (${skippedDup} duplicate, ${skippedFilter} skipped).`;
+    DB.settings.lastModified = '0';
+    syncNow(false);
+  } catch (e) {
+    st.textContent = 'Import error: ' + (e.message || e);
+  }
+}
+
+const _v22OrigEnterApp = enterApp;
+enterApp = function(fromCache) {
+  _v22AllowExit = false;
+  _v22GuardArmed = false;
+  const r = _v22OrigEnterApp(fromCache);
+  v22ArmBackGuard();
+  v22EnsureImportUI();
+  return r;
+};
+
+const _v22OrigLockApp = lockApp;
+lockApp = function() {
+  _v22GuardArmed = false;
+  _v22AllowExit = false;
+  return _v22OrigLockApp();
+};
+
+function initV22() {
+  v22EnsureConfirmModal();
+  v22EnsureImportUI();
+  const lockH2 = document.querySelector('#lockScreen h2');
+  if (lockH2) {
+    lockH2.innerHTML = 'Workshop Pro <span style="font-size:11px;font-weight:700;color:#64748b;vertical-align:middle;">v22</span>';
+  }
+}
+
 // ==================== BOOT ====================
 document.addEventListener('click', e => {
   if (!e.target.closest('.ac-wrap')) document.querySelectorAll('.ac-list').forEach(x => x.classList.add('hidden'));
@@ -4760,6 +5209,7 @@ if (window.visualViewport) {
   initContactPickerUI();
   ensureV18UI();
   initV19Workspace();
+  initV22();
   const savedUrl = getApiUrl();
   if (savedUrl) {
     document.getElementById('apiUrlInp').value = savedUrl;
